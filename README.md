@@ -26,6 +26,8 @@ maintained with ❤️ by
 
 ## Install
 
+Requires Node.js 22 or newer. For development, use Node.js 26 LTS (`nvm use`) and pnpm 12.
+
 ```bash
 # pnpm
 pnpm add @volverjs/query-vue
