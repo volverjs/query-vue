@@ -10,7 +10,7 @@ export default defineConfig({
     build: {
         lib: {
             name: '@volverjs/query-vue',
-            entry: path.resolve(__dirname, 'src/index.ts'),
+            entry: path.resolve(import.meta.dirname, 'src/index.ts'),
             fileName: format => `index.${format}.js`,
         },
         rollupOptions: {
@@ -45,13 +45,12 @@ export default defineConfig({
             exclude: ['**/test/**'],
             processor: 'vue',
             compilerOptions: {
-                rootDir: path.resolve(__dirname, 'src'),
+                rootDir: path.resolve(import.meta.dirname, 'src'),
             },
             // Manually copy types after build since unplugin-dts bug with only types export
             afterBuild: (emittedFiles) => {
-                // copy src/types.ts to dist/types.d.ts
-                const srcTypesPath = path.resolve(__dirname, 'src/types.ts')
-                const distTypesPath = path.resolve(__dirname, 'dist/types.d.ts')
+                const srcTypesPath = path.resolve(import.meta.dirname, 'src/types.ts')
+                const distTypesPath = path.resolve(import.meta.dirname, 'dist/types.d.ts')
                 if (existsSync(srcTypesPath)) {
                     copyFileSync(srcTypesPath, distTypesPath)
                 }
