@@ -46,6 +46,11 @@
     "engines": {
         "node": ">=22"
     },
+    "publishConfig": {
+        "engines": {
+            "node": ">= 19.x"
+        }
+    },
     "scripts": {
         "lint": "eslint .",
         "lint:fix": "eslint . --fix",
