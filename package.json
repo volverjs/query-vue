@@ -2,7 +2,7 @@
     "name": "@volverjs/query-vue",
     "type": "module",
     "version": "0.0.0",
-    "packageManager": "pnpm@12.8.1",
+    "packageManager": "pnpm@12.27.0",
     "description": "Repository pattern applied to a pinia store.",
     "author": "8 Wave S.r.l.",
     "license": "MIT",
@@ -44,7 +44,12 @@
         "src"
     ],
     "engines": {
-        "node": ">= 19.x"
+        "node": ">=22"
+    },
+    "publishConfig": {
+        "engines": {
+            "node": ">= 19.x"
+        }
     },
     "scripts": {
         "lint": "eslint .",
@@ -63,26 +68,25 @@
         "vue": "^3.5.0"
     },
     "devDependencies": {
-        "@antfu/eslint-config": "^9.5.1",
+        "@antfu/eslint-config": "^10.0.0",
         "@nabla/vite-plugin-eslint": "^3.0.1",
-        "@pinia/testing": "^2.0.1",
-        "@types/node": "^26.6.3",
-        "@vitejs/plugin-vue": "^6.0.9",
+        "@pinia/testing": "^2.0.2",
+        "@types/node": "^26.6.12",
+        "@vitejs/plugin-vue": "^6.1.1",
         "@volverjs/data": "^2.0.5",
-        "@vue/language-core": "^3.3.11",
-        "@vue/shared": "^3.5.43",
-        "@vue/test-utils": "^2.5.1",
-        "@vueuse/core": "^15.0.0",
-        "copy": "^0.3.2",
-        "eslint": "^10.11.0",
-        "happy-dom": "^20.14.5",
-        "pinia": "^4.0.3",
+        "@vue/language-core": "^3.4.1",
+        "@vue/shared": "^3.5.47",
+        "@vue/test-utils": "^2.6.0",
+        "@vueuse/core": "^15.1.0",
+        "eslint": "^10.17.0",
+        "happy-dom": "^21.0.4",
+        "pinia": "^4.1.0",
         "typescript": "6.0.3",
-        "unplugin-dts": "1.1.1",
-        "vite": "^8.3.1",
-        "vitest": "^5.0.2",
+        "unplugin-dts": "1.1.2",
+        "vite": "^8.4.4",
+        "vitest": "^5.1.2",
         "vitest-fetch-mock": "^0.4.5",
-        "vue": "^3.5.43",
-        "vue-tsc": "^3.3.11"
+        "vue": "^3.5.47",
+        "vue-tsc": "^3.4.1"
     }
 }

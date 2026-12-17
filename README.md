@@ -26,6 +26,9 @@ maintained with ❤️ by
 
 ## Install
 
+The npm package supports Node.js 19 or newer with compatible peer dependencies. On Node.js versions below 22, use VueUse 14.3 or later on the 14.x line.
+For development, use Node.js 26 LTS (`nvm use`) and pnpm 12.
+
 ```bash
 # pnpm
 pnpm add @volverjs/query-vue
