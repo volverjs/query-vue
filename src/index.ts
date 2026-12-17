@@ -22,6 +22,7 @@ import {
     markRaw,
     onBeforeUnmount,
     ref,
+    toRaw,
     toRefs,
     unref,
     watch,
@@ -118,6 +119,20 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return undefined
         }
 
+        const _linkQuery = (queryName: string, hashKey: string, group?: boolean) => {
+            const query = storeQueries.value.get(queryName)
+            if (query && !group && !query.storeHashes.has(hashKey)) {
+                for (const key of query.storeHashes) {
+                    storeHashes.value.get(key)?.storeQueries.delete(queryName)
+                }
+            }
+            const hashes = group ? new Set(query?.storeHashes) : new Set<string>()
+            storeQueries.value.set(queryName, {
+                enabled: true,
+                storeHashes: hashes.add(hashKey),
+            })
+        }
+
         const _setHash = (
             hashKey: string,
             {
@@ -138,100 +153,49 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 group?: boolean
             } = {},
         ) => {
-            const storeHash
-                = storeHashes.value.get(hashKey)
-                    ?? ({
-                        storeQueries: new Set(),
-                        status: StoreRepositoryStatus.idle,
-                        directory: false,
-                        action: StoreRepositoryAction.read,
-                    } as StoreRepositoryHash)
-            storeHash.timestamp = timestamp ?? Date.now()
-            if (params) {
-                storeHash.params = params
-            }
-            if (metadata) {
-                storeHash.metadata = metadata
-            }
-            if (queryName) {
-                storeHash.storeQueries.add(queryName)
-            }
-            if (status) {
-                storeHash.status = status
-            }
-            if (action) {
-                storeHash.action = action
-            }
-            if (abort) {
-                storeHash.abort = abort
-            }
-            else {
-                storeHash.abort = undefined
-            }
-            if (error) {
-                storeHash.error = error
-            }
-            else {
-                storeHash.error = undefined
-            }
-            if (promise) {
-                storeHash.promise = promise
-            }
-            else {
-                storeHash.promise = undefined
-            }
-            if (typeof directory === 'boolean') {
-                storeHash.directory = directory
-            }
-            if (data) {
-                if (!storeHash.directory) {
-                    const keyValues: unknown[] = []
-                    data.forEach((item) => {
-                        const keyValue = _getKeyValue(item)
-                        if (_checkKeyValue(keyValue)) {
-                            keyValues.push(keyValue)
-                            storeItems.value.set(keyValue, item)
-                        }
-                    })
-                    storeHash.keys = keyValues
-                }
-                else {
-                    storeHash.data = data
+            const previous = toRaw(storeHashes.value.get(hashKey))
+            const isDirectory = directory ?? previous?.directory ?? false
+            let keys = previous?.keys
+            if (data && !isDirectory) {
+                keys = []
+                for (const item of data) {
+                    const key = _getKeyValue(item)
+                    if (_checkKeyValue(key)) {
+                        keys.push(key)
+                        storeItems.value.set(key, item)
+                    }
                 }
             }
-            // update hash
+
+            // A synchronous item watcher may have joined or replaced this request.
+            const current = toRaw(storeHashes.value.get(hashKey))
+            if (current?.promise !== previous?.promise) {
+                return false
+            }
+            const subscribers = current?.storeQueries ?? new Set<string>()
+            const storeHash: StoreRepositoryHash = {
+                storeQueries: queryName && !subscribers.has(queryName)
+                    ? new Set(subscribers).add(queryName)
+                    : subscribers,
+                timestamp: timestamp ?? Date.now(),
+                params: params ?? current?.params ?? {},
+                metadata: metadata ?? current?.metadata,
+                status: status ?? current?.status ?? StoreRepositoryStatus.idle,
+                action: action ?? current?.action ?? StoreRepositoryAction.read,
+                directory: isDirectory,
+                keys,
+                data: isDirectory ? data ?? current?.data : undefined,
+                abort,
+                error,
+                promise,
+            }
+            // Status watchers must see the rows and request handles in the same update.
             storeHashes.value.set(hashKey, storeHash)
-            // update query
             if (queryName) {
-                const storeQuery = storeQueries.value.get(queryName)
-                if (storeQuery) {
-                    // update query with new hash
-                    if (group) {
-                        storeQueries.value.set(queryName, {
-                            enabled: true,
-                            storeHashes: new Set([
-                                ...storeQuery.storeHashes,
-                                hashKey,
-                            ]),
-                        })
-                        return
-                    }
-                    if (!storeQuery.storeHashes.has(hashKey)) {
-                        // remove query from old storeHashes
-                        storeQuery.storeHashes.forEach((item) => {
-                            storeHashes.value
-                                .get(item)
-                                ?.storeQueries
-                                .delete(queryName)
-                        })
-                    }
-                }
-                // create query
-                storeQueries.value.set(queryName, {
-                    enabled: true,
-                    storeHashes: new Set([hashKey]),
-                })
+                _linkQuery(queryName, hashKey, group)
             }
+            // If a watcher replaced the entry during set(), its previous callers need a separate snapshot.
+            return toRaw(storeHashes.value.get(hashKey)) === storeHash
         }
 
         // A repository can share one promise across directory and normalized
@@ -240,8 +204,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         type DisplacedRead = { hashKey: string, result: ReadResult }
         const displacedReads = new WeakMap<Promise<unknown>, Map<string, ReadResult>>()
         const _settleRead = (hashKey: string, promise: Promise<unknown>, result: ReadResult) => {
-            if (storeHashes.value.get(hashKey)?.promise === promise) {
-                _setHash(hashKey, result)
+            if (storeHashes.value.get(hashKey)?.promise === promise && _setHash(hashKey, result)) {
                 return
             }
             let results = displacedReads.get(promise)

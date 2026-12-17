@@ -1,6 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { effectScope, nextTick, ref } from 'vue'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import ReadProvider from './components/ReadProvider.vue'
 import { createTestRepository } from './repository'
@@ -433,6 +433,70 @@ describe('read advanced', () => {
             expect((await joined).item?.id).toBe('fresh')
         },
     )
+
+    it.each(['success', 'error'])('keeps a read started by a synchronous %s watcher', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, getItemByKey } = defineStoreRepository<Entity>(repository, `read-sync-${outcome}`)()
+        const params = { page: 1 }
+        const first = read(params)
+        const firstJoiner = read(params)
+        let next: typeof first | undefined
+        const stop = watch(outcome === 'success' ? first.isSuccess : first.isError, (ready) => {
+            if (ready) {
+                next = read(params, { persistence: 0, repositoryOptions: { key: false } })
+            }
+        }, { flush: 'sync' })
+
+        if (outcome === 'success') {
+            respond[0]({ ok: true, data: [{ id: 'first' }] })
+        }
+        else {
+            fail[0](new Error('First request failed'))
+        }
+        const snapshots = await Promise.all([first, firstJoiner])
+        stop()
+        expect(next?.isLoading.value).toBe(true)
+        const joined = read(params)
+        expect(respond).toHaveLength(2)
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await next)?.item?.id).toBe('fresh')
+        expect((await joined).item?.id).toBe('fresh')
+        expect(next?.isLoading.value).toBe(false)
+        expect(next?.isSuccess.value).toBe(true)
+        expect(next?.item.value?.id).toBe('fresh')
+        expect(getItemByKey('fresh').value?.id).toBe('fresh')
+        const cached = read(params)
+        expect(respond).toHaveLength(2)
+        expect((await cached).item?.id).toBe('fresh')
+        for (const snapshot of snapshots) {
+            expect(snapshot.isSuccess).toBe(outcome === 'success')
+            expect(snapshot.isError).toBe(outcome === 'error')
+            expect(snapshot.item?.id).toBe(outcome === 'success' ? 'first' : undefined)
+        }
+    })
+
+    it.each([false, true])('keeps a read from a synchronous item watcher after cleanup (replace: %s)', async (replace) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, getItemByKey, cleanUp } = defineStoreRepository<Entity>(repository, `read-sync-item-${replace}`)()
+        const params = { page: 1 }
+        const first = read(params)
+        let next: typeof first | undefined
+        const stop = watch(getItemByKey('first'), () => {
+            next = read(params, { keepAlive: true, persistence: replace ? 0 : 60_000 })
+        }, { flush: 'sync' })
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        expect((await first).item?.id).toBe('first')
+        stop()
+        expect(respond).toHaveLength(replace ? 2 : 1)
+        if (replace) {
+            respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        }
+        const expected = replace ? 'fresh' : 'first'
+        expect((await next)?.item?.id).toBe(expected)
+        cleanUp()
+        expect(next?.item.value?.id).toBe(expected)
+        expect(getItemByKey(expected).value?.id).toBe(expected)
+    })
 
     it.each(['original', ''])('keeps results per hash when reads share a promise for id "%s"', async (id) => {
         const { repository, respond } = manualRepository<Entity>()
