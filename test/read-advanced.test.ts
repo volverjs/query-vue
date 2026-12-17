@@ -428,6 +428,103 @@ describe('read advanced', () => {
         expect(joined.item.value?.id).toBe('fresh')
     })
 
+    it.each([false, true])('preserves cached rows and metadata for a failed refresh joiner (directory: %s)', async (directory) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `refresh-retained-${directory}`)()
+        const params = { page: 1 }
+        const cached = read(params, { directory })
+        respond[0]({ ok: true, data: [{ id: 'cached' }], metadata: { total: 5 } })
+        await cached
+
+        const owner = read(params, { directory, persistence: 0 })
+        let refresh: typeof owner | undefined
+        const [hash] = hashes.values()
+        hash.promise!.catch(() => {
+            refresh = read(params, { directory, persistence: 0 })
+        })
+        const joined = read(params, { directory })
+        const error = new Error('Refresh failed')
+        fail[1](error)
+        const [sent, received] = await Promise.all([owner, joined])
+        expect(refresh?.isLoading.value).toBe(true)
+        for (const snapshot of [sent, received]) {
+            expect(snapshot.error).toBe(error)
+            expect(snapshot.data).toEqual([{ id: 'cached' }])
+            expect(snapshot.metadata).toEqual({ total: 5 })
+        }
+        respond[2]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await refresh)?.item?.id).toBe('fresh')
+        expect(received.item?.id).toBe('cached')
+    })
+
+    it.each(['success', 'error'])('waits for the owner when a synchronous watcher joins a refresh ending in %s', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `sync-join-${outcome}`)()
+        const params = { page: 1 }
+        const cached = read(params)
+        respond[0]({ ok: true, data: [{ id: 'cached' }] })
+        await cached
+        const [key] = hashes.keys()
+        let joined: typeof cached | undefined
+        const stop = watch(() => hashes.get(key), () => {
+            stop()
+            joined = read(params)
+        }, { flush: 'sync' })
+        const owner = read(params, { persistence: 0 })
+        expect(respond).toHaveLength(2)
+        if (outcome === 'success') {
+            respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        }
+        else {
+            fail[1](new Error('Refresh failed'))
+        }
+        const [sent, received] = await Promise.all([owner, joined])
+        expect(received?.isSuccess).toBe(outcome === 'success')
+        expect(received?.isError).toBe(outcome === 'error')
+        expect(received?.error).toBe(sent.error)
+        expect(received?.data).toEqual(sent.data)
+    })
+
+    it('keeps the settled row if another hash updates the same item before callers resume', async () => {
+        type Row = { id: string, value: string }
+        const { repository, respond } = manualRepository<Row>()
+        const { read, getItemByKey } = defineStoreRepository<Row>(repository, 'shared-item-snapshots')()
+        const owner = read({ page: 1 })
+        const joined = read({ page: 1 })
+        const other = read({ page: 2 })
+        respond[0]({ ok: true, data: [{ id: 'shared', value: 'first' }] })
+        respond[1]({ ok: true, data: [{ id: 'shared', value: 'second' }] })
+        const [sent, received, latest] = await Promise.all([owner, joined, other])
+        expect(sent.item?.value).toBe('first')
+        expect(received.item?.value).toBe('first')
+        expect(latest.item?.value).toBe('second')
+        expect(getItemByKey('shared').value?.value).toBe('second')
+        expect(owner.item.value?.value).toBe('second')
+    })
+
+    it('stops normalizing rows when an item watcher replaces the read', async () => {
+        type Row = { id: string, value: string }
+        const { repository, respond } = manualRepository<Row>()
+        const { read, getItemByKey } = defineStoreRepository<Row>(repository, 'sync-stop-normalizing')()
+        const other = read({ page: 1 }, { keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'shared', value: 'cached' }] })
+        await other
+        const owner = read({ page: 2 })
+        let refresh: typeof owner | undefined
+        const stop = watch(getItemByKey('trigger'), () => {
+            refresh = read({ page: 2 }, { persistence: 0 })
+        }, { flush: 'sync' })
+        respond[1]({ ok: true, data: [{ id: 'trigger', value: 'first' }, { id: 'shared', value: 'stale' }] })
+        const snapshot = await owner
+        stop()
+        expect(snapshot.data.map(row => row.value)).toEqual(['first', 'stale'])
+        expect(refresh?.isLoading.value).toBe(true)
+        expect(other.item.value?.value).toBe('cached')
+        respond[2]({ ok: true, data: [{ id: 'other', value: 'fresh' }] })
+        await refresh
+        expect(getItemByKey('shared').value?.value).toBe('cached')
+    })
+
     it('an awaited read keeps the shared request of a later execution', async () => {
         fetchMock.mockResponse((request: Request) => JSON.stringify([{ id: requestedId(request) }]))
         const useStore = defineStoreRepository<Entity>(

@@ -14,7 +14,12 @@ export function requestedId(request: Request) {
     return new URL(request.url).pathname.split('/').pop()
 }
 
-type ManualResponse<T> = { ok: boolean, aborted?: boolean, data?: T[] }
+type ManualResponse<T> = {
+    ok: boolean
+    aborted?: boolean
+    data?: T[]
+    metadata?: Record<string, unknown>
+}
 
 /**
  * A repository whose requests settle only when the test calls
