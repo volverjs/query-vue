@@ -119,18 +119,38 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return undefined
         }
 
-        const _linkQuery = (queryName: string, hashKey: string, group?: boolean) => {
-            const query = storeQueries.value.get(queryName)
-            if (query && !group && !query.storeHashes.has(hashKey)) {
-                for (const key of query.storeHashes) {
-                    storeHashes.value.get(key)?.storeQueries.delete(queryName)
+        // A synchronous hash watcher can start another read before the query is
+        // linked. Its group must include the pending page, or replace it when ungrouped.
+        const pendingLinks = new Map<string, Set<string>>()
+        const _publishHash = (
+            hashKey: string,
+            hash: StoreRepositoryHash,
+            queryName?: string,
+            group?: boolean,
+        ) => {
+            if (!queryName) {
+                storeHashes.value.set(hashKey, hash)
+                return
+            }
+            const previous = pendingLinks.get(queryName) ?? storeQueries.value.get(queryName)?.storeHashes
+            const hashes = new Set(group ? previous : undefined).add(hashKey)
+            pendingLinks.set(queryName, hashes)
+            try {
+                storeHashes.value.set(hashKey, hash)
+                if (pendingLinks.get(queryName) === hashes) {
+                    storeQueries.value.set(queryName, { enabled: true, storeHashes: hashes })
                 }
             }
-            const hashes = group ? new Set(query?.storeHashes) : new Set<string>()
-            storeQueries.value.set(queryName, {
-                enabled: true,
-                storeHashes: hashes.add(hashKey),
-            })
+            finally {
+                pendingLinks.delete(queryName)
+            }
+            if (previous && !group) {
+                for (const key of previous) {
+                    if (!storeQueries.value.get(queryName)?.storeHashes.has(key)) {
+                        storeHashes.value.get(key)?.storeQueries.delete(queryName)
+                    }
+                }
+            }
         }
 
         const _setHash = (
@@ -170,7 +190,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // A synchronous item watcher may have joined or replaced this request.
             const current = toRaw(storeHashes.value.get(hashKey))
             if (current?.promise !== previous?.promise) {
-                return false
+                return undefined
             }
             const subscribers = current?.storeQueries ?? new Set<string>()
             const storeHash: StoreRepositoryHash = {
@@ -190,29 +210,27 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 promise,
             }
             // Status watchers must see the rows and request handles in the same update.
-            storeHashes.value.set(hashKey, storeHash)
-            if (queryName) {
-                _linkQuery(queryName, hashKey, group)
-            }
-            // If a watcher replaced the entry during set(), its previous callers need a separate snapshot.
-            return toRaw(storeHashes.value.get(hashKey)) === storeHash
+            _publishHash(hashKey, storeHash, queryName, group)
+            return storeHash
         }
 
         // A repository can share one promise across directory and normalized
         // reads, but each store hash validates and settles its own result.
         type ReadResult = Pick<StoreRepositoryHash<TResponse>, 'status' | 'data' | 'metadata' | 'error'>
         type DisplacedRead = { hashKey: string, result: ReadResult }
-        const displacedReads = new WeakMap<Promise<unknown>, Map<string, ReadResult>>()
+        type SettledRead = { result: ReadResult, published: StoreRepositoryHash | undefined }
+        const settledReads = new WeakMap<Promise<unknown>, Map<string, SettledRead>>()
         const _settleRead = (hashKey: string, promise: Promise<unknown>, result: ReadResult) => {
-            if (storeHashes.value.get(hashKey)?.promise === promise && _setHash(hashKey, result)) {
-                return
-            }
-            let results = displacedReads.get(promise)
+            const published = storeHashes.value.get(hashKey)?.promise === promise
+                ? _setHash(hashKey, result)
+                : undefined
+            // Even a successfully published result can be replaced before a joiner resumes.
+            let results = settledReads.get(promise)
             if (!results) {
                 results = new Map()
-                displacedReads.set(promise, results)
+                settledReads.set(promise, results)
             }
-            results.set(hashKey, result)
+            results.set(hashKey, { result, published })
         }
 
         const _setAbortedHash = (hashKey: string, promise: Promise<unknown>) => {
@@ -521,8 +539,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     options,
                 )
                 const settledSnapshot = (promise: Promise<unknown>, aborted: boolean) => {
-                    const result = aborted ? undefined : displacedReads.get(promise)?.get(hashKey)
-                    return executeReturn(aborted, result && { hashKey, result })
+                    const settled = !aborted && settledReads.get(promise)?.get(hashKey)
+                    if (settled && settled.published !== toRaw(storeHashes.value.get(hashKey))) {
+                        return executeReturn(false, { hashKey, result: settled.result })
+                    }
+                    return executeReturn(aborted)
                 }
                 // release the requests of the old params: each one is aborted
                 // unless another query waits on it

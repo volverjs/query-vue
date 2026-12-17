@@ -350,6 +350,84 @@ describe('read advanced', () => {
         expect(getQueryByName('q').value?.data.map(item => item.id)).toEqual(['2'])
     })
 
+    it('keeps the newest named read started synchronously while a hash is being linked', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes, cleanUp } = defineStoreRepository<Entity>(repository, 'sync-hash-link')()
+        const initial = read({ id: '1' }, { name: 'q', keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await initial
+        const [key] = hashes.keys()
+        let next: typeof initial | undefined
+        const stop = watch(() => hashes.get(key), () => {
+            next = read({ id: '2' }, { name: 'q', keepAlive: true })
+        }, { flush: 'sync' })
+        const previous = read({ id: '1' }, { name: 'q', persistence: 0, keepAlive: true })
+        stop()
+        expect(respond).toHaveLength(3)
+        respond[2]({ ok: true, data: [{ id: '2' }] })
+        expect((await next)?.item?.id).toBe('2')
+        respond[1]({ ok: true, data: [{ id: '1' }] })
+        await previous
+        cleanUp()
+        expect(initial.item.value?.id).toBe('2')
+        expect(hashes.has(key)).toBe(false)
+    })
+
+    it('keeps both pages when a hash watcher appends to the same named group', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, 'sync-hash-group')()
+        const options = { name: 'pages', group: true, keepAlive: true }
+        const first = read({ page: 1 }, options)
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await first
+        const cached = read({ page: 2 })
+        respond[1]({ ok: true, data: [{ id: '2' }] })
+        await cached
+        const [, key] = hashes.keys()
+        let third: typeof first | undefined
+        const stop = watch(() => hashes.get(key), () => {
+            third = read({ page: 3 }, options)
+        }, { flush: 'sync' })
+        const second = read({ page: 2 }, options)
+        stop()
+        await second
+        respond[2]({ ok: true, data: [{ id: '3' }] })
+        expect((await third)?.data.map(row => row.id)).toEqual(['1', '2', '3'])
+        expect(first.data.value.map(row => row.id)).toEqual(['1', '2', '3'])
+    })
+
+    it.each(['success', 'error'])('keeps the original %s if a refresh runs before the joiner resumes', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const send = repository.read
+        const original = send()
+        repository.read = (params, options) => options?.key === 'original' ? original : send(params, options)
+        const { read } = defineStoreRepository<Entity>(repository, `refresh-before-joiner-${outcome}`)()
+        const params = { page: 1 }
+        const owner = read(params, { repositoryOptions: { key: 'original' } })
+        let refresh: typeof owner | undefined
+        const startRefresh = () => {
+            refresh = read(params, { persistence: 0, repositoryOptions: { key: false } })
+        }
+        // The repository callback runs after the owner but before the joiner.
+        original.responsePromise.then(startRefresh, startRefresh)
+        const joined = read(params)
+        if (outcome === 'success') {
+            respond[0]({ ok: true, data: [{ id: 'first' }] })
+        }
+        else {
+            fail[0](new Error('First request failed'))
+        }
+        const [sent, received] = await Promise.all([owner, joined])
+        expect(refresh?.isLoading.value).toBe(true)
+        expect(received.isSuccess).toBe(outcome === 'success')
+        expect(received.isError).toBe(outcome === 'error')
+        expect(received.item).toEqual(sent.item)
+        expect(received.error).toBe(sent.error)
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await refresh)?.item?.id).toBe('fresh')
+        expect(joined.item.value?.id).toBe('fresh')
+    })
+
     it('an awaited read keeps the shared request of a later execution', async () => {
         fetchMock.mockResponse((request: Request) => JSON.stringify([{ id: requestedId(request) }]))
         const useStore = defineStoreRepository<Entity>(
