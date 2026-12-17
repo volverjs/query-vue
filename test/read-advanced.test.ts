@@ -428,6 +428,78 @@ describe('read advanced', () => {
         expect(joined.item.value?.id).toBe('fresh')
     })
 
+    it.each(['success', 'error'])('keeps the settled %s when a later promise callback resets the query', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `reset-after-${outcome}`)()
+        const owner = read({ page: 1 })
+        const joined = read({ page: 1 })
+        const [hash] = hashes.values()
+        const reset = () => {
+            owner.reset()
+            joined.reset()
+        }
+        hash.promise!.then(reset, reset)
+        const error = new Error('Request failed')
+        if (outcome === 'success') {
+            respond[0]({ ok: true, data: [{ id: 'settled' }], metadata: { total: 7 } })
+        }
+        else {
+            fail[0](error)
+        }
+        for (const snapshot of await Promise.all([owner, joined])) {
+            expect(snapshot.aborted).toBe(false)
+            expect(snapshot.isSuccess).toBe(outcome === 'success')
+            expect(snapshot.isError).toBe(outcome === 'error')
+            expect(snapshot.error).toBe(outcome === 'error' ? error : undefined)
+            expect(snapshot.item?.id).toBe(outcome === 'success' ? 'settled' : undefined)
+            expect(snapshot.query?.storeHashes.size).toBe(1)
+        }
+        expect(owner.data.value).toEqual([])
+        expect(joined.isError.value).toBe(false)
+        expect(hashes.size).toBe(0)
+    })
+
+    it('does not abort an already settled read when a later callback executes it again', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, 'execute-after-settlement')()
+        const first = read({ page: 1 }, { keepAlive: true })
+        const [hash] = hashes.values()
+        let next: ReturnType<typeof first.execute> | undefined
+        hash.promise!.then(() => {
+            next = first.execute({ page: 2 })
+        })
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        expect(await first).toMatchObject({ aborted: false, isSuccess: true, item: { id: 'first' } })
+        respond[1]({ ok: true, data: [{ id: 'next' }] })
+        expect((await next)?.item?.id).toBe('next')
+        expect(first.item.value?.id).toBe('next')
+    })
+
+    it.each([false, true])('retains the original fallback for a displaced failed refresh (directory: %s)', async (directory) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `displaced-fallback-${directory}`)()
+        const params = { page: 1 }
+        const cached = read(params, { directory })
+        respond[0]({ ok: true, data: [{ id: 'cached' }], metadata: { total: 5 } })
+        await cached
+        const options = { directory, persistence: 0, repositoryOptions: { key: false } }
+        const owner = read(params, options)
+        const joined = read(params, { directory })
+        const latest = read(params, options)
+        const error = new Error('Refresh failed')
+        fail[1](error)
+        for (const result of await Promise.all([owner, joined])) {
+            expect(result.error).toBe(error)
+            expect(result.data).toEqual([{ id: 'cached' }])
+            expect(result.metadata).toEqual({ total: 5 })
+        }
+        expect(latest.isLoading.value).toBe(true)
+        expect(latest.isError.value).toBe(false)
+        respond[2]({ ok: true, data: [{ id: 'new' }], metadata: { total: 9 } })
+        expect((await latest).item?.id).toBe('new')
+        expect(joined.item.value?.id).toBe('new')
+    })
+
     it.each([false, true])('preserves cached rows and metadata for a failed refresh joiner (directory: %s)', async (directory) => {
         const { repository, respond, fail } = manualRepository<Entity>()
         const { read, hashes } = defineStoreRepository<Entity>(repository, `refresh-retained-${directory}`)()
