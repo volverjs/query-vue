@@ -551,6 +551,19 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                 })
             }
+            const settledSnapshot = async (hashKey: string, completion: ReadCompletion, own?: RequestLease) => {
+                let snapshot: ReturnType<typeof executeReturn> | undefined
+                completion.listeners.add((result) => {
+                    if (own) {
+                        leases.delete(own)
+                    }
+                    snapshot = !result || own?.released
+                        ? executeReturn(true)
+                        : executeReturn(false, { hashKey, result })
+                })
+                await completion.done
+                return snapshot ?? executeReturn(true)
+            }
             // execute function
             const execute = async (
                 newParamsOrForceExecute?: ParamMap | boolean,
@@ -604,19 +617,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     StoreRepositoryAction.read,
                     options,
                 )
-                const settledSnapshot = async (completion: ReadCompletion, own?: RequestLease) => {
-                    let snapshot: ReturnType<typeof executeReturn> | undefined
-                    completion.listeners.add((result) => {
-                        if (own) {
-                            leases.delete(own)
-                        }
-                        snapshot = !result || own?.released
-                            ? executeReturn(true)
-                            : executeReturn(false, { hashKey, result })
-                    })
-                    await completion.done
-                    return snapshot ?? executeReturn(true)
-                }
                 // release the requests of the old params: each one is aborted
                 // unless another query waits on it
                 if (!options?.group) {
@@ -666,7 +666,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         abort: storeHash.abort,
                         promise,
                     })
-                    return settledSnapshot(pending, own)
+                    return settledSnapshot(hashKey, pending, own)
                 }
                 // create new request
                 const repositoryReadOptions
@@ -723,7 +723,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     abort,
                     promise: responsePromise,
                 })
-                return settledSnapshot(completion, own)
+                return settledSnapshot(hashKey, completion, own)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteReadHandlers(
                 params,
