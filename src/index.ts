@@ -333,7 +333,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         unref(name),
                     ) as StoreRepositoryQuery
                     const {
-                        keys,
                         data,
                         metadata,
                         timestamp,
@@ -343,7 +342,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         isSuccess,
                         errors,
                     } = [...query.storeHashes].reduce<{
-                        keys: unknown[]
                         data: TResponse[]
                         metadata: ParamMap
                         params: ParamMap
@@ -360,8 +358,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                                 const { keys, data, metadata, status, error } = displaced?.hashKey === item
                                     ? { ...displaced.result, keys: undefined }
                                     : hash
-                                if (keys) {
-                                    acc.keys.push(...keys)
+                                // A group can mix cached keys and rows from a displaced page.
+                                for (const key of keys ?? []) {
+                                    const row = storeItems.value.get(key)
+                                    if (row !== undefined) {
+                                        acc.data.push(row)
+                                    }
                                 }
                                 if (data) {
                                     acc.data.push(...data)
@@ -390,7 +392,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             return acc
                         },
                         {
-                            keys: [],
                             data: [],
                             metadata: {},
                             params: {},
@@ -401,13 +402,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             errors: [],
                         },
                     )
-                    if (keys.length) {
-                        data.push(
-                            ...keys
-                                .map(key => storeItems.value.get(key))
-                                .filter(item => item !== undefined),
-                        )
-                    }
                     return {
                         ...query,
                         isLoading,

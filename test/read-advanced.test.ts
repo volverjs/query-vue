@@ -434,6 +434,31 @@ describe('read advanced', () => {
         },
     )
 
+    it('keeps a displaced page in group order without caching its rows', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, getItemByKey } = defineStoreRepository<Entity>(repository, 'read-group-overlap')()
+        const group = read({ page: 1 }, { group: true, keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        await group
+
+        const secondPage = group.execute({ page: 2 }, { key: false })
+        const replacement = read({ page: 2 }, { persistence: 0, repositoryOptions: { key: false } })
+        const thirdPage = group.execute({ page: 3 })
+        respond[3]({ ok: true, data: [{ id: 'third' }] })
+        await thirdPage
+        respond[1]({ ok: true, data: [{ id: 'old' }] })
+        const snapshot = await secondPage
+        expect(snapshot.data.map(row => row.id)).toEqual(['first', 'old', 'third'])
+        expect(snapshot.item?.id).toBe('first')
+        expect(getItemByKey('old').value).toBeUndefined()
+        expect(group.data.value.map(row => row.id)).toEqual(['first', 'third'])
+        expect(replacement.isLoading.value).toBe(true)
+
+        respond[2]({ ok: true, data: [{ id: 'new' }] })
+        await replacement
+        expect(group.data.value.map(row => row.id)).toEqual(['first', 'new', 'third'])
+    })
+
     it('a late response cannot replace the item of a completed newer read', async () => {
         type Item = { id: string, value: string }
         const { repository, respond } = manualRepository<Item>()
