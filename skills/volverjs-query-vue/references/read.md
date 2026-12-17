@@ -60,9 +60,9 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
 
 - Never rejects: a failed request (also one that cannot be built, e.g. a missing path param)
   resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 2.0.x, a read
-  failing without an HTTP response (network error, invalid JSON) is reported as `aborted`, so
-  never treat `aborted` as a success.
+  params) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x,
+  network errors and invalid JSON surface as `isError: true`. With data 2.0.x the same failures
+  can surface as `aborted: true`, so never treat `aborted` as a success.
 - Settles on the call's own execution only. With `autoExecute`, the executions a params change
   starts later don't change the result; `await execute()` to wait for one of them.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting

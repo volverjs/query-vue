@@ -1,16 +1,13 @@
-import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { computed, nextTick, ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import ReadProvider from './components/ReadProvider.vue'
+import { createTestRepository } from './repository'
 import { fetchMock, mountWithPinia, setupStoreTest } from './utils'
 
-const httpClient = new HttpClient({
-    prefixUrl: 'https://myapi.com/v1',
-})
 type Entity = { id: string }
-const repositoryHttp = new RepositoryHttp<Entity>(httpClient, ':id?')
+const repositoryHttp = createTestRepository<Entity>()
 
 describe('read', () => {
     setupStoreTest()

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.3] - 2026-12-17
+
+### Changed
+
+- `@volverjs/data` 3.x is now supported alongside 2.x. Existing 2.x clients can keep `prefixUrl`. When upgrading to 3.x, use Node.js 22 or later, rename `prefixUrl` to `prefix` and update ky hooks to accept a single state object.
+
 ## [2.1.2] - 2026-12-16
 
 ### Changed
@@ -209,6 +215,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read` and `submit` actions;
 - `getQueryByName` and `getItemByKey` getters.
 
+[2.1.3]: https://github.com/volverjs/query-vue/compare/v2.1.2...v2.1.3
 [2.0.6]: https://github.com/volverjs/query-vue/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/volverjs/query-vue/compare/v2.0.4...v2.0.5
 [2.0.4]: https://github.com/volverjs/query-vue/compare/v2.0.3...v2.0.4

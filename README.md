@@ -26,18 +26,22 @@ maintained with ❤️ by
 
 ## Install
 
-The npm package supports Node.js 19 or newer with compatible peer dependencies. On Node.js versions below 22, use VueUse 14.3 or later on the 14.x line.
+Starting with `@volverjs/query-vue` 2.1.3, you can use `@volverjs/data` 2.x or 3.x. The store API is the same with either version.
+
+- On Node.js 22 or later, use `@volverjs/data` 3.x with `prefix` as shown below. When upgrading, also [update your ky hooks](https://github.com/volverjs/data/blob/v3.0.0/README.md#migrating-from-2x).
+- Existing `@volverjs/data` 2.x clients keep `prefixUrl`. On Node.js 19 to 21, use this version with VueUse 14.3 or later on the 14.x line.
+
 For development, use Node.js 26 LTS (`nvm use`) and pnpm 12.
 
 ```bash
-# pnpm
-pnpm add @volverjs/query-vue
+# pnpm (Node.js 22+)
+pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
 
-# yarn
-yarn add @volverjs/query-vue
+# yarn (Node.js 22+)
+yarn add @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
 
-# npm
-npm install @volverjs/query-vue --save
+# npm (Node.js 22+)
+npm install @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
 ```
 
 ## Getting started
@@ -57,9 +61,9 @@ export type User = {
     username: string
 }
 
-/* Create an HttpClient instance */
+/* With @volverjs/data 2.x use prefixUrl instead of prefix. */
 const httpClient = new HttpClient({
-    prefixUrl: 'https://my-domain.com'
+    prefix: 'https://my-domain.com'
 })
 
 /* Create a RepositoryHttp instance */
@@ -778,7 +782,7 @@ const {
 
 Awaiting follows these rules:
 
-- it never rejects: a failed request (also one that cannot be built, for example because of a missing path parameter) resolves with `isError: true` and its `error`, an aborted request (for example one replaced by an `execute()` with other parameters) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 2.0.x, a `read()` that fails without an HTTP response (a network error, an invalid JSON body) is reported as aborted, so do not treat `aborted` as a success;
+- it never rejects: a failed request (including a missing path parameter) resolves with `isError: true` and its `error`. A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`, so do not treat `aborted` as a success;
 - it settles on the execution started by the call only: with `autoExecute`, the executions started later by a parameters change do not change the result, await `execute()` to wait for one of them;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false when the action is called), it resolves at once to the current snapshot and sends no request, so `isSuccess` stays `false` until an execution succeeds;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.

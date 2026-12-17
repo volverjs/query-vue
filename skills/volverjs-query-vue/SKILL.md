@@ -58,11 +58,14 @@ no longer referenced by any hash, so the store stays bounded.
 ## Install
 
 ```bash
-pnpm add @volverjs/query-vue @volverjs/data pinia vue
+pnpm add @volverjs/query-vue @volverjs/data @vueuse/core pinia vue
 ```
 
-`@volverjs/data`, `pinia`, and `vue` are peer dependencies. Pinia must be
+`@volverjs/data`, `@vueuse/core`, `pinia` and `vue` are peer dependencies. Pinia must be
 [installed in the app](https://pinia.vuejs.org/getting-started.html) before any store is used.
+Check the installed data version before configuring `HttpClient`: query-vue 2.1.3 supports
+both data 2.x (`prefixUrl`) and 3.x (`prefix`, Node.js 22 or later). On Node.js 19 to 21,
+use data 2.x and VueUse 14.3 or later on the 14.x line.
 
 ## Quick start: define a store
 
@@ -77,7 +80,7 @@ import { defineStoreRepository } from '@volverjs/query-vue'
 
 export type User = { id?: number, username: string }
 
-const httpClient = new HttpClient({ prefixUrl: 'https://my-domain.com' })
+const httpClient = new HttpClient({ prefix: 'https://my-domain.com' })
 // ':id?' is an optional path segment; other params become query string
 const usersRepository = new RepositoryHttp<User>(httpClient, 'users/:id?')
 
