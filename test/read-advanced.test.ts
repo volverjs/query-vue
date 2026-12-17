@@ -434,6 +434,41 @@ describe('read advanced', () => {
         },
     )
 
+    it.each(['original', ''])('keeps results per hash when reads share a promise for id "%s"', async (id) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const send = repository.read
+        const shared = send()
+        repository.read = (params, options) => options?.key === 'shared' ? shared : send(params, options)
+        const { read, getItemByKey } = defineStoreRepository<Entity>(repository, `read-shared-hashes-${id}`)()
+        const params = { page: 1 }
+        const options = { repositoryOptions: { key: 'shared' } }
+        const normalized = read(params, options)
+        const directory = read(params, { ...options, directory: true })
+        const joined = read(params, options)
+        const joinedDirectory = read(params, { ...options, directory: true })
+        const latest = read(params, { persistence: 0 })
+        const latestDirectory = read(params, { directory: true, persistence: 0 })
+
+        respond[0]({ ok: true, data: [{ id }] })
+        for (const result of await Promise.all([normalized, joined])) {
+            expect(result.isSuccess).toBe(id !== '')
+            expect(result.isError).toBe(id === '')
+            expect(result.item?.id).toBe(id || undefined)
+        }
+        for (const result of await Promise.all([directory, joinedDirectory])) {
+            expect(result.isSuccess).toBe(true)
+            expect(result.item?.id).toBe(id)
+        }
+        expect(getItemByKey(id).value).toBeUndefined()
+        expect(latest.isLoading.value).toBe(true)
+        expect(latestDirectory.isLoading.value).toBe(true)
+
+        respond[1]({ ok: true, data: [{ id: 'new' }] })
+        respond[2]({ ok: true, data: [{ id: 'standalone' }] })
+        expect((await latest).item?.id).toBe('new')
+        expect((await latestDirectory).item?.id).toBe('standalone')
+    })
+
     it('keeps directory rows first in a named group with both read modes', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const { read, getItemByKey } = defineStoreRepository<Entity>(repository, 'read-mixed-group')()

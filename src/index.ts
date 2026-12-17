@@ -234,18 +234,22 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
-        // Overlapping reads share the cache, but each caller awaits its own
-        // request. Keep displaced results only for that promise's waiters.
+        // A repository can share one promise across directory and normalized
+        // reads, but each store hash validates and settles its own result.
         type ReadResult = Pick<StoreRepositoryHash<TResponse>, 'status' | 'data' | 'metadata' | 'error'>
         type DisplacedRead = { hashKey: string, result: ReadResult }
-        const displacedReads = new WeakMap<Promise<unknown>, DisplacedRead>()
+        const displacedReads = new WeakMap<Promise<unknown>, Map<string, ReadResult>>()
         const _settleRead = (hashKey: string, promise: Promise<unknown>, result: ReadResult) => {
             if (storeHashes.value.get(hashKey)?.promise === promise) {
                 _setHash(hashKey, result)
+                return
             }
-            else {
-                displacedReads.set(promise, { hashKey, result })
+            let results = displacedReads.get(promise)
+            if (!results) {
+                results = new Map()
+                displacedReads.set(promise, results)
             }
+            results.set(hashKey, result)
         }
 
         const _setAbortedHash = (hashKey: string, promise: Promise<unknown>) => {
@@ -472,8 +476,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         ) => {
             const queryName = options?.name ?? getRandomValues().toString()
             const storeQuery = getQueryByName(queryName)
-            const executeReturn = (aborted = false, promise?: Promise<unknown>) => {
-                const displaced = !aborted && promise && displacedReads.get(promise)
+            const executeReturn = (aborted = false, displaced?: DisplacedRead) => {
                 const query = displaced ? _queryByName(queryName, displaced).value : storeQuery.value
                 return {
                     query,
@@ -554,6 +557,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     StoreRepositoryAction.read,
                     options,
                 )
+                const settledSnapshot = (promise: Promise<unknown>, aborted: boolean) => {
+                    const result = aborted ? undefined : displacedReads.get(promise)?.get(hashKey)
+                    return executeReturn(aborted, result && { hashKey, result })
+                }
                 // release the requests of the old params: each one is aborted
                 // unless another query waits on it
                 if (!options?.group) {
@@ -572,7 +579,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         || (storeHash.status === StoreRepositoryStatus.success
                             && !forceExecute))
                 ) {
-                    if (!storeHash.promise) {
+                    const promise = storeHash.promise
+                    if (!promise) {
                         _setHash(hashKey, {
                             queryName,
                             group: options?.group,
@@ -581,7 +589,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                     // join the request in flight: with a lease of this query,
                     // the query that sent it can no longer abort it alone
-                    const request = readRequests.get(storeHash.promise)
+                    const request = readRequests.get(promise)
                     let own = [...leases].find(lease => lease.request === request)
                     if (!own && request) {
                         own = request.lease(hashKey)
@@ -599,11 +607,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         queryName,
                         group: options?.group,
                         abort: storeHash.abort,
-                        promise: storeHash.promise,
+                        promise,
                     })
                     let aborted = false
                     try {
-                        const response = await storeHash.promise as { aborted?: boolean } | undefined
+                        const response = await promise as { aborted?: boolean } | undefined
                         aborted = response?.aborted === true
                     }
                     catch {
@@ -613,7 +621,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         leases.delete(own)
                     }
                     // released: the query moved to other params meanwhile
-                    return executeReturn(aborted || own?.released === true, inFlight)
+                    return settledSnapshot(promise, aborted || own?.released === true)
                 }
                 // create new request
                 const repositoryReadOptions
@@ -691,7 +699,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 finally {
                     leases.delete(own)
                 }
-                return executeReturn(own.released, responsePromise)
+                return settledSnapshot(responsePromise, own.released)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteReadHandlers(
                 params,
