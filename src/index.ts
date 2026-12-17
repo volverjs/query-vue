@@ -355,43 +355,35 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }>(
                         (acc, item) => {
                             const hash = storeHashes.value.get(item) as StoreRepositoryHash<TResponse> | undefined
-                            if (hash) {
-                                const { timestamp, params } = hash
-                                const { keys, data, metadata, status, error } = displaced?.hashKey === item
-                                    ? { ...displaced.result, keys: undefined }
-                                    : hash
-                                // Mixed groups put directory rows first. A displaced page
-                                // still belongs to its original mode even without cached keys.
-                                const rows = hash.directory ? acc.directoryRows : acc.normalizedRows
-                                for (const key of keys ?? []) {
-                                    const row = storeItems.value.get(key)
-                                    if (row !== undefined) {
-                                        rows.push(row)
-                                    }
+                            if (!hash) {
+                                return acc
+                            }
+                            const { timestamp, params } = hash
+                            const { keys, data, metadata, status, error } = displaced?.hashKey === item
+                                ? { ...displaced.result, keys: undefined }
+                                : hash
+                            // Mixed groups put directory rows first. A displaced page
+                            // still belongs to its original mode even without cached keys.
+                            const rows = hash.directory ? acc.directoryRows : acc.normalizedRows
+                            for (const key of keys ?? []) {
+                                const row = storeItems.value.get(key)
+                                if (row !== undefined) {
+                                    rows.push(row)
                                 }
-                                if (data) {
-                                    rows.push(...data)
-                                }
-                                acc.metadata = { ...acc.metadata, ...metadata }
-                                if (acc.timestamp < timestamp) {
-                                    acc.timestamp = timestamp
-                                    acc.params = params
-                                }
-                                acc.isLoading
-                                    = acc.isLoading
-                                        || status === StoreRepositoryStatus.loading
-                                acc.isError
-                                    = acc.isError
-                                        || status === StoreRepositoryStatus.error
-                                acc.isSuccess
-                                    = acc.isSuccess
-                                        || status === StoreRepositoryStatus.success
-                                if (
-                                    status === StoreRepositoryStatus.error
-                                    && error
-                                ) {
-                                    acc.errors.push(error)
-                                }
+                            }
+                            if (data) {
+                                rows.push(...data)
+                            }
+                            acc.metadata = { ...acc.metadata, ...metadata }
+                            if (acc.timestamp < timestamp) {
+                                acc.timestamp = timestamp
+                                acc.params = params
+                            }
+                            acc.isLoading ||= status === StoreRepositoryStatus.loading
+                            acc.isError ||= status === StoreRepositoryStatus.error
+                            acc.isSuccess ||= status === StoreRepositoryStatus.success
+                            if (status === StoreRepositoryStatus.error && error) {
+                                acc.errors.push(error)
                             }
                             return acc
                         },
