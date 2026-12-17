@@ -42,6 +42,9 @@ yarn add @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
 
 # npm (Node.js 22+)
 npm install @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
+
+# npm (Node.js 19 to 21)
+npm install @volverjs/query-vue @volverjs/data@2 @vueuse/core@^14.3.0 pinia@4 vue@3
 ```
 
 ## Getting started
@@ -783,6 +786,7 @@ const {
 Awaiting follows these rules:
 
 - it never rejects: a failed request (including a missing path parameter) resolves with `isError: true` and its `error`. A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`, so do not treat `aborted` as a success;
+- when separate `read()` requests for the same parameters overlap, only the newest updates the shared cache. Awaiting an older request still returns its own result, including for callers that joined it;
 - it settles on the execution started by the call only: with `autoExecute`, the executions started later by a parameters change do not change the result, await `execute()` to wait for one of them;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false when the action is called), it resolves at once to the current snapshot and sends no request, so `isSuccess` stays `false` until an execution succeeds;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.

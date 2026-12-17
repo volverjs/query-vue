@@ -391,6 +391,63 @@ describe('read advanced', () => {
         expect(getQueryByName('joined').value?.enabled).toBe(false)
     })
 
+    it.each(['failure', 'success', 'empty response', 'missing key'])(
+        'an older %s leaves a newer read on the same hash pending and joinable',
+        async (outcome) => {
+            const { repository, respond, fail } = manualRepository<Entity>()
+            const { read, getItemByKey } = defineStoreRepository<Entity>(
+                repository,
+                `read-overlap-${outcome}`,
+            )()
+            const options = { persistence: 0, repositoryOptions: { key: false } }
+            const first = read({ id: '1' }, options)
+            const firstJoiner = read({ id: '1' })
+            const latest = read({ id: '1' }, options)
+
+            if (outcome === 'failure') {
+                fail[0](new Error('Network failure'))
+            }
+            else if (outcome === 'success') {
+                respond[0]({ ok: true, data: [{ id: 'stale' }] })
+            }
+            else if (outcome === 'empty response') {
+                respond[0]({ ok: true })
+            }
+            else {
+                respond[0]({ ok: true, data: [{ id: '' }] })
+            }
+            const snapshots = await Promise.all([first, firstJoiner])
+            expect(latest.isLoading.value).toBe(true)
+            expect(latest.isError.value).toBe(false)
+            expect(getItemByKey('stale').value).toBeUndefined()
+            for (const snapshot of snapshots) {
+                expect(snapshot.isSuccess).toBe(outcome === 'success')
+                expect(snapshot.isError).toBe(outcome !== 'success')
+                expect(snapshot.item?.id).toBe(outcome === 'success' ? 'stale' : undefined)
+            }
+
+            const joined = read({ id: '1' })
+            expect(respond).toHaveLength(2)
+            respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+            expect((await latest).item?.id).toBe('fresh')
+            expect((await joined).item?.id).toBe('fresh')
+        },
+    )
+
+    it('a late response cannot replace the item of a completed newer read', async () => {
+        type Item = { id: string, value: string }
+        const { repository, respond } = manualRepository<Item>()
+        const { read, getItemByKey } = defineStoreRepository<Item>(repository, 'read-late-response')()
+        const first = read({ id: '1' })
+        const latest = read({ id: '1' }, { persistence: 0 })
+        respond[1]({ ok: true, data: [{ id: '1', value: 'fresh' }] })
+        await latest
+        respond[0]({ ok: true, data: [{ id: '1', value: 'stale' }] })
+        expect((await first).item?.value).toBe('stale')
+        expect(latest.item.value?.value).toBe('fresh')
+        expect(getItemByKey('1').value?.value).toBe('fresh')
+    })
+
     it('a joining read leaves a newer request on its hash abortable', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const useStore = defineStoreRepository<Entity>(

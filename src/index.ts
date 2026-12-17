@@ -234,19 +234,23 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
-        /**
-         * Sets the hash of an aborted request back to idle, unless another
-         * request (of a query with the same params) replaced it meanwhile: the
-         * hash keeps the `promise` of its latest request until that one settles.
-         */
-        const _setAbortedHash = (
-            hashKey: string,
-            promise: Promise<unknown>,
-        ) => {
+        // Overlapping reads share the cache, but each caller awaits its own
+        // request. Keep displaced results only for that promise's waiters.
+        type ReadResult = Pick<StoreRepositoryHash<TResponse>, 'status' | 'data' | 'metadata' | 'error'>
+        type DisplacedRead = { hashKey: string, result: ReadResult }
+        const displacedReads = new WeakMap<Promise<unknown>, DisplacedRead>()
+        const _settleRead = (hashKey: string, promise: Promise<unknown>, result: ReadResult) => {
             if (storeHashes.value.get(hashKey)?.promise === promise) {
-                _setHash(hashKey, {
-                    status: StoreRepositoryStatus.idle,
-                })
+                _setHash(hashKey, result)
+            }
+            else {
+                displacedReads.set(promise, { hashKey, result })
+            }
+        }
+
+        const _setAbortedHash = (hashKey: string, promise: Promise<unknown>) => {
+            if (storeHashes.value.get(hashKey)?.promise === promise) {
+                _setHash(hashKey, { status: StoreRepositoryStatus.idle })
             }
         }
 
@@ -322,7 +326,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }, [])
             })
 
-        const getQueryByName = (name: string | Ref<string>) =>
+        const _queryByName = (name: string | Ref<string>, displaced?: DisplacedRead) =>
             computed(() => {
                 if (storeQueries.value.has(unref(name))) {
                     const query = storeQueries.value.get(
@@ -350,18 +354,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         errors: Error[]
                     }>(
                         (acc, item) => {
-                            if (storeHashes.value.has(item)) {
-                                const {
-                                    keys,
-                                    data,
-                                    metadata,
-                                    timestamp,
-                                    params,
-                                    status,
-                                    error,
-                                } = storeHashes.value.get(
-                                    item,
-                                ) as StoreRepositoryHash<TResponse>
+                            const hash = storeHashes.value.get(item) as StoreRepositoryHash<TResponse> | undefined
+                            if (hash) {
+                                const { timestamp, params } = hash
+                                const { keys, data, metadata, status, error } = displaced?.hashKey === item
+                                    ? { ...displaced.result, keys: undefined }
+                                    : hash
                                 if (keys) {
                                     acc.keys.push(...keys)
                                 }
@@ -425,6 +423,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return undefined
             })
 
+        const getQueryByName = (name: string | Ref<string>) => _queryByName(name)
+
         const resetQuery = (name: string) => {
             const query = storeQueries.value.get(name)
             if (query) {
@@ -481,17 +481,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         ) => {
             const queryName = options?.name ?? getRandomValues().toString()
             const storeQuery = getQueryByName(queryName)
-            const executeReturn = (aborted = false) => ({
-                query: storeQuery.value,
-                data: storeQuery.value?.data ?? [],
-                item: storeQuery.value?.data?.[0],
-                metadata: storeQuery.value?.metadata,
-                errors: storeQuery.value?.errors ?? [],
-                error: storeQuery.value?.errors?.[0],
-                isSuccess: storeQuery.value?.isSuccess ?? false,
-                isError: storeQuery.value?.isError ?? false,
-                aborted,
-            })
+            const executeReturn = (aborted = false, promise?: Promise<unknown>) => {
+                const displaced = !aborted && promise && displacedReads.get(promise)
+                const query = displaced ? _queryByName(queryName, displaced).value : storeQuery.value
+                return {
+                    query,
+                    data: query?.data ?? [],
+                    item: query?.data?.[0],
+                    metadata: query?.metadata,
+                    errors: query?.errors ?? [],
+                    error: query?.errors?.[0],
+                    isSuccess: query?.isSuccess ?? false,
+                    isError: query?.isError ?? false,
+                    aborted,
+                }
+            }
             const reset = () => {
                 resetQuery(queryName)
             }
@@ -618,7 +622,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         leases.delete(own)
                     }
                     // released: the query moved to other params meanwhile
-                    return executeReturn(aborted || own?.released === true)
+                    return executeReturn(aborted || own?.released === true, inFlight)
                 }
                 // create new request
                 const repositoryReadOptions
@@ -672,35 +676,23 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         return executeReturn(true)
                     }
                     if (!data) {
-                        _setHash(hashKey, {
-                            status: StoreRepositoryStatus.error,
-                            error: new Error(
-                                `read: empty response is not allowed`,
-                            ),
-                        })
-                        return executeReturn(own.released)
+                        throw new Error('read: empty response is not allowed')
                     }
                     if (
                         data.length > 0
                         && !options?.directory
                         && !data.every(item => _checkKeyValue(_getKeyValue(item)))
                     ) {
-                        _setHash(hashKey, {
-                            status: StoreRepositoryStatus.error,
-                            error: new Error(
-                                `read: response must contain a ${keyPropertyName} property`,
-                            ),
-                        })
-                        return executeReturn(own.released)
+                        throw new Error(`read: response must contain a ${keyPropertyName} property`)
                     }
-                    _setHash(hashKey, {
+                    _settleRead(hashKey, responsePromise, {
                         status: StoreRepositoryStatus.success,
                         data,
                         metadata,
                     })
                 }
                 catch (error) {
-                    _setHash(hashKey, {
+                    _settleRead(hashKey, responsePromise, {
                         status: StoreRepositoryStatus.error,
                         error: error as Error,
                     })
@@ -708,7 +700,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 finally {
                     leases.delete(own)
                 }
-                return executeReturn(own.released)
+                return executeReturn(own.released, responsePromise)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteReadHandlers(
                 params,

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [2.1.3] - 2026-12-17
 
+### Fixed
+
+- When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data.
+
 ### Changed
 
 - `@volverjs/data` 3.x is now supported alongside 2.x. Existing 2.x clients can keep `prefixUrl`. When upgrading to 3.x, use Node.js 22 or later, rename `prefixUrl` to `prefix` and update ky hooks to accept a single state object.

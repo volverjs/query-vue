@@ -58,7 +58,11 @@ no longer referenced by any hash, so the store stays bounded.
 ## Install
 
 ```bash
-pnpm add @volverjs/query-vue @volverjs/data @vueuse/core pinia vue
+# Node.js 22 or later
+pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
+
+# Node.js 19 to 21
+npm install @volverjs/query-vue @volverjs/data@2 @vueuse/core@^14.3.0 pinia@4 vue@3
 ```
 
 `@volverjs/data`, `@vueuse/core`, `pinia` and `vue` are peer dependencies. Pinia must be

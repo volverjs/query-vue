@@ -18,15 +18,17 @@ type ManualResponse<T> = { ok: boolean, aborted?: boolean, data?: T[] }
 
 /**
  * A repository whose requests settle only when the test calls
- * `respond[i](response)`, in the order they were sent. With `abortable`, a
- * request has an `abort()` that settles it as aborted.
+ * `respond[i](response)` or `fail[i](error)`, in the order they were sent.
+ * With `abortable`, a request has an `abort()` that settles it as aborted.
  */
 export function manualRepository<T>({ abortable = true } = {}) {
     const respond: ((response: ManualResponse<T>) => void)[] = []
+    const fail: ((error: Error) => void)[] = []
     const request = () => {
         let settle!: (response: ManualResponse<T>) => void
-        const responsePromise = new Promise<ManualResponse<T>>((resolve) => {
+        const responsePromise = new Promise<ManualResponse<T>>((resolve, reject) => {
             settle = resolve
+            fail.push(reject)
         })
         respond.push(settle)
         return {
@@ -40,7 +42,7 @@ export function manualRepository<T>({ abortable = true } = {}) {
         update: request,
         remove: request,
     } as unknown as Repository<T>
-    return { repository, respond }
+    return { repository, respond, fail }
 }
 
 /** The requests sent to the fetch mock so far, an aborted one included. */

@@ -63,6 +63,8 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   params) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x,
   network errors and invalid JSON surface as `isError: true`. With data 2.0.x the same failures
   can surface as `aborted: true`, so never treat `aborted` as a success.
+- If separate requests for the same params overlap, only the latest updates the shared cache.
+  The earlier request and its joiners still resolve with their own snapshot.
 - Settles on the call's own execution only. With `autoExecute`, the executions a params change
   starts later don't change the result; `await execute()` to wait for one of them.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
