@@ -434,6 +434,49 @@ describe('read advanced', () => {
         },
     )
 
+    it('keeps directory rows first in a named group with both read modes', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, getItemByKey } = defineStoreRepository<Entity>(repository, 'read-mixed-group')()
+        const options = { name: 'mixed', group: true, keepAlive: true }
+        const normalized = read({ page: 1 }, options)
+        respond[0]({ ok: true, data: [{ id: 'cached' }] })
+        await normalized
+
+        const directory = read({ page: 1 }, { ...options, directory: true })
+        respond[1]({ ok: true, data: [{ id: 'standalone' }] })
+        const snapshot = await directory
+        expect(snapshot.data.map(row => row.id)).toEqual(['standalone', 'cached'])
+        expect(snapshot.item?.id).toBe('standalone')
+        expect(normalized.data.value).toEqual(snapshot.data)
+        expect(normalized.item.value?.id).toBe('standalone')
+        expect(getItemByKey('standalone').value).toBeUndefined()
+    })
+
+    it.each([false, true])('keeps displaced rows in their original mode (directory: %s)', async (directory) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, getItemByKey } = defineStoreRepository<Entity>(repository, `read-mixed-overlap-${directory}`)()
+        const group = { name: 'mixed', group: true, keepAlive: true }
+        const first = read({ page: 1 }, group)
+        respond[0]({ ok: true, data: [{ id: 'n1' }] })
+        await first
+        const standalone = read({ page: 1 }, { ...group, directory: true })
+        respond[1]({ ok: true, data: [{ id: 'd1' }] })
+        await standalone
+
+        const page = read({ page: 2 }, { ...group, directory })
+        const replacement = read({ page: 2 }, { persistence: 0, directory })
+        respond[2]({ ok: true, data: [{ id: 'old' }] })
+        const snapshot = await page
+        expect(snapshot.data.map(row => row.id)).toEqual(directory ? ['d1', 'old', 'n1'] : ['d1', 'n1', 'old'])
+        expect(snapshot.item?.id).toBe('d1')
+        expect(getItemByKey('old').value).toBeUndefined()
+
+        respond[3]({ ok: true, data: [{ id: 'new' }] })
+        await replacement
+        expect(first.data.value.map(row => row.id)).toEqual(directory ? ['d1', 'new', 'n1'] : ['d1', 'n1', 'new'])
+        expect(first.item.value?.id).toBe('d1')
+    })
+
     it('keeps a displaced page in group order without caching its rows', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const { read, getItemByKey } = defineStoreRepository<Entity>(repository, 'read-group-overlap')()

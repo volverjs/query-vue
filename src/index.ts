@@ -333,7 +333,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         unref(name),
                     ) as StoreRepositoryQuery
                     const {
-                        data,
+                        directoryRows,
+                        normalizedRows,
                         metadata,
                         timestamp,
                         params,
@@ -342,7 +343,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         isSuccess,
                         errors,
                     } = [...query.storeHashes].reduce<{
-                        data: TResponse[]
+                        directoryRows: TResponse[]
+                        normalizedRows: TResponse[]
                         metadata: ParamMap
                         params: ParamMap
                         timestamp: number
@@ -358,15 +360,17 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                                 const { keys, data, metadata, status, error } = displaced?.hashKey === item
                                     ? { ...displaced.result, keys: undefined }
                                     : hash
-                                // A group can mix cached keys and rows from a displaced page.
+                                // Mixed groups put directory rows first. A displaced page
+                                // still belongs to its original mode even without cached keys.
+                                const rows = hash.directory ? acc.directoryRows : acc.normalizedRows
                                 for (const key of keys ?? []) {
                                     const row = storeItems.value.get(key)
                                     if (row !== undefined) {
-                                        acc.data.push(row)
+                                        rows.push(row)
                                     }
                                 }
                                 if (data) {
-                                    acc.data.push(...data)
+                                    rows.push(...data)
                                 }
                                 acc.metadata = { ...acc.metadata, ...metadata }
                                 if (acc.timestamp < timestamp) {
@@ -392,7 +396,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             return acc
                         },
                         {
-                            data: [],
+                            directoryRows: [],
+                            normalizedRows: [],
                             metadata: {},
                             params: {},
                             timestamp: 0,
@@ -409,7 +414,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         isSuccess,
                         errors,
                         metadata,
-                        data,
+                        data: directoryRows.length ? directoryRows.concat(normalizedRows) : normalizedRows,
                         timestamp,
                         params,
                     }
