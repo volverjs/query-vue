@@ -62,7 +62,7 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   The flags and data can reflect a different execution when calls overlap, even with
   `aborted: false`. Use separate unnamed actions for distinct parameters. Serialize reads
   that share a name, handle or cache entry if you need individual outcomes.
-- A cancelled reader can see `isSuccess: true` from a cached successor. With `group: true`,
+- In 2.1.3 a cancelled reader can see `isSuccess: true` from a cached successor. With `group: true`,
   a successful page and a failed page can set both `isSuccess` and `isError`.
 - With `RepositoryHttp` from `@volverjs/data` 3.x, network errors and invalid JSON surface
   as `isError: true`. With data 2.0.x the same failures can surface as `aborted: true`.
@@ -79,6 +79,8 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   in-flight request.
 - Calling `execute()` starts a manual read, which may use the cache, join a pending request
   or fetch again.
+- In the unreleased runtime, if separate requests for the same params overlap, only the latest
+  updates that query. The earlier request and its joiners still resolve with their own snapshot.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object

@@ -792,7 +792,7 @@ const {
 
 Awaiting follows these rules:
 
-- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. A cancelled reader can see a successful cached result after switching parameters;
+- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
 - with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
@@ -800,6 +800,14 @@ Awaiting follows these rules:
 - observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
+
+The unreleased runtime changes how overlapping operations settle:
+
+- When separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data.
+- An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item.
+- If overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data.
+- If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
+- Stopping a `read()` or `submit()` watcher also suppresses its pending debounced callback, including on scope disposal. It does not abort in-flight requests or prevent later manual execution. With `keepAlive: true`, use `stop()` rather than `cleanup()` to stop watching.
 
 For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 
