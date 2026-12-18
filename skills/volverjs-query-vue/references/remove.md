@@ -37,12 +37,12 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, aborted, query, metadata } = await remove({ id: 1 })
 ```
 
-- Never rejects: a failed DELETE (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`.
-- Settles on the call's own execution only; `await execute()` to wait for a later one.
+- Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
+  execution, while the status flags describe the query. A failed DELETE sets `isError`;
+  use `error` for details when available.
+- Awaiting the action waits for its initial execution. Use `await execute()` for a later one.
 - With `immediate: false` the call starts nothing, so awaiting resolves at once to the current
-  snapshot (`isSuccess: false` until an execution succeeds) and sends no request.
+  snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not delete twice.
 - With no owning effect scope (an event handler), awaiting also releases the query once it
@@ -93,9 +93,10 @@ const { remove } = useUsersStore()
 
 async function deleteUser(id: number) {
   // outside setup(): awaiting releases the query once the DELETE settles
-  const { isSuccess, error } = await remove({ id })
-  if (isSuccess) { notifySuccess(); reload() }
-  else { notifyError(error) }
+  const { aborted, isSuccess, isError, error } = await remove({ id })
+  if (aborted) return
+  if (isError) notifyError(error ?? new Error('Could not delete the user'))
+  else if (isSuccess) { notifySuccess(); reload() }
 }
 ```
 
@@ -106,8 +107,8 @@ Or create the action once in `setup()` and await `execute()` for each record:
 ```ts
 const { execute } = remove(undefined, { immediate: false })
 async function deleteUser(id: number) {
-  const { isSuccess } = await execute({ id })
-  if (isSuccess) reload()
+  const { aborted, isSuccess, isError } = await execute({ id })
+  if (!aborted && isSuccess && !isError) reload()
 }
 ```
 

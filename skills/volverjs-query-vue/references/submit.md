@@ -54,14 +54,13 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 
 ```ts
 const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await submit({ username: 'ada' })
-if (isSuccess) router.push(`/users/${item?.id}`)
+if (!aborted && isSuccess && !isError && item?.id != null) router.push(`/users/${item.id}`)
 ```
 
-- Never rejects: a failed request (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`.
-- Settles on the call's own execution only. With `autoExecute`, later re-submits don't change the
-  result; `await execute()` to wait for one of them.
+- Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
+  execution, while the status flags describe the query. Use `error` for details when available.
+- Awaiting the action waits for its initial execution. With `autoExecute`, use `await execute()`
+  to wait for a later submission.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object

@@ -747,13 +747,16 @@ The object returned by `read()`, `submit()` and `remove()` is awaitable, like th
 const { remove } = useUsersStore()
 
 async function deleteUser(id: string) {
-    const { isSuccess, error } = await remove({ id })
-    if (isSuccess) {
-        // the DELETE request succeeded
+    const { aborted, isSuccess, isError, error } = await remove({ id })
+    if (aborted) {
+        return
     }
-    else {
-        // the DELETE request failed, `error` tells why
-        console.error(error)
+    if (isError) {
+        console.error(error?.message ?? 'Could not delete the user')
+        return
+    }
+    if (isSuccess) {
+        console.log('User deleted')
     }
 }
 ```
@@ -762,11 +765,11 @@ The snapshot contains:
 
 ```ts
 const {
-    /* Boolean that indicates if the request has succeeded */
+    /* Whether any entry in the query succeeded */
     isSuccess,
-    /* Boolean that indicates if the request has failed */
+    /* Whether any entry in the query failed */
     isError,
-    /* Boolean that indicates if the request has been aborted */
+    /* Whether this execution was cancelled or stopped waiting for a shared request */
     aborted,
     /* The first error, if any */
     error,
@@ -785,21 +788,30 @@ const {
 
 Awaiting follows these rules:
 
-- a failed request resolves with `isError: true`. A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`. Check for success explicitly;
+- check `!aborted && isSuccess` before acting on success. Never rely on `isSuccess` alone: `aborted` describes this execution, while `isSuccess` describes the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
+- check `isError` as well. With `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use a separate, ungrouped query for a page if you need its individual outcome;
+- with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
-- when separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data;
-- an awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item;
-- if overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data;
-- it settles on the execution started by the call only: with `autoExecute`, the executions started later by a parameters change do not change the result, await `execute()` to wait for one of them;
-- when the call starts no execution (`immediate: false`, or `executeWhen` false when the action is called), it resolves at once to the current snapshot and sends no request, so `isSuccess` stays `false` until an execution succeeds;
+- awaiting the action waits for the execution it started, not a later `autoExecute` run. Await `execute()` to wait for a specific later run. In 2.1.3, the snapshot reflects the query state at settlement, which can include data from another execution;
+- when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
+
+The unreleased runtime changes how overlapping operations settle:
+
+- When separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data.
+- An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item.
+- If overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data.
+- If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
 
 The awaited values are plain, they do not update. Keep the returned object to use both the result and the reactive fields:
 
 ```ts
 const users = read()
-const { isSuccess } = await users
-// `isSuccess` is a boolean, `users.data` is still a reactive array
+const { aborted, isSuccess, isError, data } = await users
+if (!aborted && isSuccess && !isError) {
+    console.log(data.length)
+}
+// `users.data` is still a reactive ref.
 ```
 
 Before `2.1.0` awaiting an action returned the object itself at once. If your code awaits an action and then uses its refs (`data.value`, or binds them in the template after a top-level `await` in `<script setup>`), drop the `await` or keep the returned object and await it on its own as above.
@@ -810,8 +822,8 @@ To execute an action later and wait for it, create it with `immediate: false` an
 const { execute } = remove(undefined, { immediate: false })
 
 async function deleteUser(id: string) {
-    const { isSuccess } = await execute({ id })
-    // ...
+    const { aborted, isSuccess, isError } = await execute({ id })
+    return !aborted && isSuccess && !isError
 }
 ```
 
