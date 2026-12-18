@@ -13,7 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.
 - A refresh started by a synchronous Vue watcher when a read succeeds or fails now updates the cache and finishes loading for all callers.
 - Awaiting `submit()` or `remove()` now returns that request's outcome even if another action reuses the query name. Late responses no longer overwrite a newer result for the same action and parameters.
-- Cache cleanup preserves all pages of a group when a replacement is disposed before it takes over.
+- Cache cleanup preserves all pages of a group when a replacement is disposed before it takes over. A synchronous cleanup during payload synchronization no longer drops the submitted row.
+- An aborted read reports its original parameters and cached data instead of a later query's result. An interrupted refresh no longer mixes versions of previously cached rows.
+- A failed retry no longer hides a confirmed update or deletion from other queries. For overlapping creates on the same draft, a confirmed ID can be recovered without overwriting later edits.
 
 ## [2.1.3] - 2026-12-18
 

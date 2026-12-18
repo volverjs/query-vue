@@ -183,6 +183,29 @@ describe('read advanced', () => {
         expect(result.item.value?.id).toBe('2')
     })
 
+    it.each([false, true])('does not expose a cached successor in an aborted snapshot (shared: %s)', async (shared) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `aborted-snapshot-${shared}`)()
+        const cached = read({ page: 2 }, { keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'other' }], metadata: { page: 2 } })
+        await cached
+        const first = read({ page: 1 }, { keepAlive: true })
+        const joined = shared ? read({ page: 1 }) : undefined
+        await first.execute({ page: 2 })
+        if (joined) {
+            respond[1]({ ok: true, data: [{ id: 'shared' }] })
+            expect((await joined).item?.id).toBe('shared')
+        }
+        const result = await first
+        expect(result.aborted).toBe(true)
+        expect(result.isSuccess).toBe(false)
+        expect(result.isError).toBe(false)
+        expect(result.query?.params).toEqual({ page: 1 })
+        expect(result.data).toEqual([])
+        expect(result.metadata?.page).toBeUndefined()
+        expect(first.item.value?.id).toBe('other')
+    })
+
     it('awaiting a read that joins a failing request resolves with the error', async () => {
         fetchMock.mockResponseOnce('Bad Request', { status: 400 })
         const useStore = defineStoreRepository<Entity>(
@@ -1084,6 +1107,36 @@ describe('read advanced', () => {
         expect(latest.item?.value).toBe('second')
         expect(getItemByKey('shared').value?.value).toBe('second')
         expect(owner.item.value?.value).toBe('second')
+    })
+
+    it.each([false, true])('keeps a coherent fallback when a row watcher interrupts a refresh (displaced: %s)', async (displaced) => {
+        type Row = { id: string, version: number }
+        const { repository, respond, fail } = manualRepository<Row>()
+        const store = defineStoreRepository<Row>(repository, `read-coherent-${displaced}`)()
+        const rows = (version: number) => [{ id: 'a', version }, { id: 'b', version }]
+        const first = store.read({}, { keepAlive: true })
+        respond[0]({ ok: true, data: rows(1), metadata: { version: 1 } })
+        await first
+        const refresh = first.execute(true)
+        let replacement: typeof first | undefined
+        const stop = watch(store.getItemByKey('a'), () => {
+            stop()
+            replacement = store.read({}, { persistence: 0, keepAlive: true })
+        }, { flush: 'sync' })
+        respond[1]({ ok: true, data: rows(2), metadata: { version: 2 } })
+        expect((await refresh).data).toEqual(rows(2))
+        const latest = displaced ? store.read({}, { persistence: 0 }) : undefined
+        fail[2](new Error('Refresh failed'))
+        const result = await replacement
+        expect(result?.isError).toBe(true)
+        expect(result?.data).toEqual(rows(1))
+        expect(result?.metadata).toEqual({ version: 1 })
+        expect(first.data.value).toEqual(rows(1))
+        if (latest) {
+            respond[3]({ ok: true, data: rows(3) })
+            await latest
+            expect(first.data.value).toEqual(rows(3))
+        }
     })
 
     it('stops normalizing rows when an item watcher replaces the read', async () => {

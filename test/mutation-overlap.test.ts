@@ -121,6 +121,133 @@ describe('mutation settlement', () => {
         expect(store.hashes.size).toBe(1)
     })
 
+    it.each(['submit', 'remove'])('applies a confirmed %s despite a later failure', async (action) => {
+        for (const order of ['older-first', 'newer-first', 'construction', 'reload']) {
+            const { repository, respond, fail } = manualRepository<Entity>()
+            const store = defineStoreRepository<Entity>(repository, `confirmed-${action}-${order}`)()
+            const live = store.read({}, { keepAlive: true })
+            respond[0]({ ok: true, data: [{ id: '1', value: 'cached' }] })
+            await live
+            const start = () => action === 'submit'
+                ? store.submit({ id: '1', value: 'edit' })
+                : store.remove({ id: '1' })
+            const first = start()
+            const error = new Error('Second operation failed')
+            if (order === 'construction') {
+                const reject = () => {
+                    throw error
+                }
+                repository.update = reject
+                repository.remove = reject
+            }
+            const second = start()
+            const success = () => respond[1]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+            if (order === 'older-first') {
+                success()
+                await first
+                expect(second.isLoading.value).toBe(true)
+            }
+            if (order !== 'construction') {
+                fail[2](error)
+            }
+            expect((await second).error).toBe(error)
+            if (order === 'reload') {
+                const refresh = live.execute(true)
+                respond[3]({ ok: true, data: [{ id: '1', value: 'reloaded' }] })
+                await refresh
+            }
+            if (order !== 'older-first') {
+                success()
+            }
+            expect((await first).isSuccess).toBe(true)
+            expect(second.error.value).toBe(error)
+            const confirmed = action === 'remove' ? undefined : 'saved'
+            expect(live.item.value?.value, order).toBe(order === 'reload' ? 'reloaded' : confirmed)
+        }
+    })
+
+    it('protects the saved row while a synchronous draft watcher cleans up', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'sync-sweep-draft')()
+        const draft = ref({ id: '', value: 'draft' })
+        const stop = watch(draft, () => store.cleanUp(), { flush: 'sync' })
+        const save = store.submit(draft, {}, { keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+        const result = await save
+        stop()
+        expect(result.item?.value).toBe('saved')
+        expect(save.item.value).toEqual(result.item)
+        expect(store.items.get('1')).toEqual(result.item)
+    })
+
+    it.each([false, true])('reconciles an earlier create ID without losing newer edits (failure first: %s)', async (failureFirst) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `create-id-${failureFirst}`)()
+        const draft = ref({ id: '', value: 'initial' })
+        const first = store.submit(draft)
+        draft.value.value = 'edited'
+        const next = store.submit(draft)
+        const success = () => respond[0]({ ok: true, data: [{ id: '1', value: 'initial' }] })
+        if (!failureFirst) {
+            success()
+            await first
+        }
+        fail[1](new Error('Second create failed'))
+        expect((await next).isError).toBe(true)
+        if (failureFirst) {
+            success()
+        }
+        expect((await first).item?.id).toBe('1')
+        expect(draft.value).toEqual({ id: '1', value: 'edited' })
+        const retry = store.submit(draft)
+        expect(retry.query.value?.params.id).toBe('1')
+        respond[2]({ ok: true, data: [draft.value] })
+        await retry
+    })
+
+    it('uses the last confirmed ID when three creates finish out of order', async () => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'three-creates')()
+        const draft = ref({ id: '', value: 'initial' })
+        const first = store.submit(draft)
+        const second = store.submit(draft)
+        const third = store.submit(draft)
+        draft.value.value = 'edited'
+        fail[2](new Error('Last create failed'))
+        await third
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await first
+        respond[1]({ ok: true, data: [{ id: '2' }] })
+        await second
+        expect(draft.value).toEqual({ id: '2', value: 'edited' })
+    })
+
+    it('returns a saved row without replacing a later reload of that item', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'submit-before-reload')()
+        const save = store.submit({ id: '1' })
+        const reload = store.read({}, { keepAlive: true })
+        respond[1]({ ok: true, data: [{ id: '1', value: 'reloaded' }] })
+        await reload
+        respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+        expect((await save).item?.value).toBe('saved')
+        expect(reload.item.value?.value).toBe('reloaded')
+    })
+
+    it('never applies an earlier create ID to a different draft in the same ref', async () => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'different-draft')()
+        const draft = ref({ id: '', value: 'initial' })
+        const first = store.submit(draft)
+        draft.value = { id: '', value: 'different' }
+        const second = store.submit(draft)
+        fail[1](new Error('Second create failed'))
+        await second
+        respond[0]({ ok: true, data: [{ id: '1', value: 'initial' }] })
+        await first
+        expect(draft.value).toEqual({ id: '', value: 'different' })
+    })
+
     it('does not evict a reloaded row when an older removal settles last', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, 'late-remove')()

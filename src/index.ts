@@ -28,6 +28,7 @@ import {
     watch,
 } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
+import { createDraftOrder, createItemOrder } from './settlement'
 import {
     clone,
     getRandomValues,
@@ -178,28 +179,45 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         const _currentHash = (hashKey: string) => toRaw(storeHashes.value.get(hashKey))
 
-        // Synchronous item watchers can sweep before the hash publishes its new keys.
+        const itemOrder = createItemOrder()
+        const beginDraft = createDraftOrder<TResponse>()
+        // Item and draft watchers can sweep before the hash publishes its new keys.
         const pendingKeys = new WeakMap<StoreRepositoryHash, unknown[]>()
+        const previousRows = new WeakMap<StoreRepositoryHash, Map<unknown, TResponse>>()
         const _cacheRows = (hashKey: string, owner: StoreRepositoryHash, data: TResponse[]) => {
             const keys: unknown[] = []
+            const previous = new Map<unknown, TResponse>()
+            const reading = owner.action === StoreRepositoryAction.read
+            const canWrite = reading ? itemOrder.current : itemOrder.claim
             pendingKeys.set(owner, keys)
-            try {
-                for (const item of data) {
-                    const key = _getKeyValue(item)
-                    // Writing one row can synchronously start a replacement request.
-                    if (_currentHash(hashKey) !== owner) {
-                        break
-                    }
-                    if (_checkKeyValue(key)) {
-                        keys.push(key)
-                        storeItems.value.set(key, item)
-                    }
+            if (reading) {
+                previousRows.set(owner, previous)
+            }
+            for (const item of data) {
+                const key = _getKeyValue(item)
+                if (_currentHash(hashKey) !== owner) {
+                    break
                 }
-                return keys
+                if (!_checkKeyValue(key)) {
+                    continue
+                }
+                keys.push(key)
+                if (!canWrite(owner, key)) {
+                    continue
+                }
+                const existing = reading ? storeItems.value.get(key) : undefined
+                if (existing !== undefined && !previous.has(key)) {
+                    previous.set(key, existing)
+                }
+                storeItems.value.set(key, item)
             }
-            finally {
-                pendingKeys.delete(owner)
-            }
+            return keys
+        }
+
+        const _finishPublication = (owner: StoreRepositoryHash) => {
+            pendingKeys.delete(owner)
+            previousRows.delete(owner)
+            itemOrder.finish(owner)
         }
 
         type HashUpdate = Partial<StoreRepositoryHash<TResponse>> & {
@@ -246,9 +264,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return storeHash
         }
 
-        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }) => {
+        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }, previous?: Map<unknown, TResponse>) => {
             for (const key of source.keys ?? []) {
-                const row = storeItems.value.get(key)
+                const row = previous?.get(key) ?? storeItems.value.get(key)
                 if (row !== undefined) {
                     rows.push(row)
                 }
@@ -266,7 +284,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         const _cachedRows = (hash: StoreRepositoryHash | undefined) => {
             const data: TResponse[] = []
             if (hash) {
-                _appendRows(data, hash as StoreRepositoryHash<TResponse>)
+                _appendRows(data, hash as StoreRepositoryHash<TResponse>, previousRows.get(hash))
             }
             return { data, metadata: hash?.metadata }
         }
@@ -279,7 +297,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (_currentHash(hashKey) === owner) {
                 const hash = _prepareHash(hashKey, owner, result)
                 if (_currentHash(hashKey) === owner) {
-                    return { hash, result: { ...result, ..._cachedRows(hash) } }
+                    // A newer operation on another hash may own the normalized row.
+                    // The awaited result still describes this response, not the live cache.
+                    const rows = result.data ? { data: result.data, metadata: hash.metadata } : _cachedRows(hash)
+                    return { hash, result: { ...result, ...rows } }
+                }
+                // A refresh started by an item watcher must not inherit half of a page.
+                if (owner.action === StoreRepositoryAction.read) {
+                    previousRows.get(owner)?.forEach((row, key) => {
+                        if (storeItems.value.has(key)) {
+                            storeItems.value.set(key, row)
+                        }
+                    })
                 }
             }
             // A displaced refresh must not read its successor's rows or metadata.
@@ -296,7 +325,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         type Settlement = ReturnType<typeof _prepareResult>
         type ReadPromise = ReturnType<typeof repository.read>['responsePromise']
         type ReadListener = (snapshot: QuerySnapshot | undefined) => void
-        type ReadCompletion = { listeners: Set<ReadListener>, done: Promise<void> }
+        type ReadCompletion = { listeners: Set<ReadListener>, done: Promise<void>, cancelled: QuerySnapshot }
         // A repository can reuse a displaced promise. Only the exact loading
         // entry owns the cache write; the promise still owns the shared abort.
         const readCompletions = new WeakMap<StoreRepositoryHash, ReadCompletion>()
@@ -323,6 +352,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             finally {
                 listeners.clear()
                 if (settlement?.hash && _currentHash(hashKey) === owner) {
+                    // Only a published page can supersede an earlier confirmed mutation.
+                    pendingKeys.get(owner)?.forEach(key => itemOrder.claim(owner, key))
                     storeHashes.value.set(hashKey, settlement.hash)
                 }
             }
@@ -332,8 +363,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             owner: StoreRepositoryHash,
             promise: ReadPromise,
             listeners: Set<ReadListener>,
+            fallback: ReturnType<typeof _cachedRows>,
         ) => {
-            const fallback = _cachedRows(owner)
             let settlement: Settlement | undefined
             try {
                 const { data, metadata, aborted } = await promise
@@ -362,7 +393,31 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }, fallback)
             }
             finally {
-                _publishRead(hashKey, owner, listeners, settlement)
+                try {
+                    _publishRead(hashKey, owner, listeners, settlement)
+                }
+                finally {
+                    _finishPublication(owner)
+                }
+            }
+        }
+
+        const _beginRead = (hashKey: string, loading: StoreRepositoryHash, promise: ReadPromise): ReadCompletion => {
+            const listeners = new Set<ReadListener>()
+            const fallback = _cachedRows(_currentHash(hashKey))
+            itemOrder.begin(loading)
+            return {
+                listeners,
+                done: _completeRead(hashKey, loading, promise, listeners, fallback),
+                cancelled: {
+                    ...fallback,
+                    hashKey,
+                    status: StoreRepositoryStatus.idle,
+                    params: loading.params,
+                    timestamp: loading.timestamp,
+                    directory: loading.directory,
+                    query: { enabled: false, storeHashes: new Set([hashKey]) },
+                },
             }
         }
 
@@ -635,47 +690,50 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }).value,
         })
 
-        // A sweep can drop a mutation hash while another query still displays the item.
-        // Keep only the write identity, never the swept rows or request, until settlement.
-        const pendingWrites = new Map<string, symbol>()
-        const _updateMutationItems = (hashKey: string, token: symbol, loading: StoreRepositoryHash, result: ActionResult) => {
-            if (result.status !== StoreRepositoryStatus.success || pendingWrites.get(hashKey) !== token) {
+        const _updateMutationItems = (hashKey: string, loading: StoreRepositoryHash, result: ActionResult) => {
+            if (result.status !== StoreRepositoryStatus.success) {
                 return
             }
             if (loading.action === StoreRepositoryAction.remove) {
                 const keys = loading.params[keyPropertyName]
                 for (const key of Array.isArray(keys) ? keys : [keys]) {
-                    if (pendingWrites.get(hashKey) !== token) {
-                        break
+                    if (itemOrder.claim(loading, key)) {
+                        storeItems.value.delete(key)
                     }
-                    storeItems.value.delete(key)
                 }
                 return
             }
-            if (_currentHash(hashKey)) {
-                return
-            }
-            for (const item of result.data ?? []) {
-                const key = _getKeyValue(item)
-                if (pendingWrites.get(hashKey) !== token) {
-                    break
-                }
-                if (storeItems.value.has(key)) {
-                    storeItems.value.set(key, item)
+            // A displaced or swept mutation can still update a row held by a live read.
+            // Never recreate an orphan hash or overwrite a later successful operation.
+            if (_currentHash(hashKey) !== loading) {
+                for (const item of result.data ?? []) {
+                    const key = _getKeyValue(item)
+                    if (storeItems.value.has(key) && itemOrder.claim(loading, key)) {
+                        storeItems.value.set(key, item)
+                    }
                 }
             }
         }
 
-        // Independent create forms often share the same URL and parameters.
-        const pendingPayloads = new WeakMap<Ref, symbol>()
-        const _createMutation = (owner: QueryOwner, draft?: Ref) => {
+        const _publishMutation = (name: string, hashKey: string, loading: StoreRepositoryHash, { hash, result }: Settlement) => {
+            // A terminal watcher can start a successor or reset this name synchronously.
+            const current = storeQueries.value.get(name)
+            const enabled = !!current?.enabled && current.storeHashes.has(hashKey)
+            const snapshot = _mutationSnapshot(name, hashKey, loading.params, result, hash?.timestamp ?? Date.now(), enabled)
+            if (hash && _currentHash(hashKey) === loading) {
+                storeHashes.value.set(hashKey, hash)
+            }
+            return snapshot
+        }
+
+        const _createMutation = (owner: QueryOwner) => {
             // Cancellation belongs to the action, not to other callers of the same hash.
             let lease: RequestLease | undefined
             return async (
                 action: StoreRepositoryAction,
                 params: ParamMap,
                 send: () => MutationRequest,
-                sync?: (data: TResponse[]) => void,
+                finishDraft?: ReturnType<typeof beginDraft>,
             ) => {
                 const hashKey = _hashParams(params, action)
                 if (lease && lease.hashKey !== hashKey) {
@@ -683,16 +741,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     lease = undefined
                 }
                 const input = { owner, params, action }
-                const token = Symbol('mutation')
-                if (draft) {
-                    pendingPayloads.set(draft, token)
-                }
                 let request: MutationRequest
                 try {
                     request = send()
                 }
                 catch (error) {
-                    pendingWrites.delete(hashKey)
+                    finishDraft?.()
                     const hash = _prepareHash(hashKey, _currentHash(hashKey), {
                         ...input,
                         status: StoreRepositoryStatus.error,
@@ -713,40 +767,32 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     promise: responsePromise,
                 })
                 const fallback = _cachedRows(loading)
-                pendingWrites.set(hashKey, token)
-                _linkQuery(_prepareLink(owner, hashKey), loading)
-                let settlement: Settlement
+                itemOrder.begin(loading)
                 try {
-                    const result = _mutationResult(action, await responsePromise)
-                    settlement = _prepareResult(hashKey, loading, result, fallback)
-                    _updateMutationItems(hashKey, token, loading, result)
-                    if (draft && result.data && pendingPayloads.get(draft) === token) {
-                        sync?.(result.data)
+                    _linkQuery(_prepareLink(owner, hashKey), loading)
+                    let settlement: Settlement
+                    try {
+                        const result = _mutationResult(action, await responsePromise)
+                        settlement = _prepareResult(hashKey, loading, result, fallback)
+                        _updateMutationItems(hashKey, loading, result)
+                        const created = action === StoreRepositoryAction.create && result.data?.length === 1
+                        finishDraft?.(result.data, created ? _getKeyValue(result.data?.[0]) : undefined)
                     }
-                }
-                catch (error) {
-                    settlement = _prepareResult(hashKey, loading, {
-                        status: StoreRepositoryStatus.error,
-                        error: error as Error,
-                    }, fallback)
+                    catch (error) {
+                        finishDraft?.()
+                        settlement = _prepareResult(hashKey, loading, {
+                            status: StoreRepositoryStatus.error,
+                            error: error as Error,
+                        }, fallback)
+                    }
+                    return _publishMutation(owner.name, hashKey, loading, settlement)
                 }
                 finally {
+                    _finishPublication(loading)
                     if (lease === own) {
                         lease = undefined
                     }
-                    if (pendingWrites.get(hashKey) === token) {
-                        pendingWrites.delete(hashKey)
-                    }
                 }
-                const { hash, result } = settlement
-                // A terminal watcher can start a successor or reset this name synchronously.
-                const current = storeQueries.value.get(owner.name)
-                const enabled = !!current?.enabled && current.storeHashes.has(hashKey)
-                const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash?.timestamp ?? Date.now(), enabled)
-                if (hash && _currentHash(hashKey) === loading) {
-                    storeHashes.value.set(hashKey, hash)
-                }
-                return snapshot
             }
         }
 
@@ -810,11 +856,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         leases.delete(own)
                     }
                     snapshot = !result || own?.released
-                        ? executeReturn(true)
+                        ? executeReturn(true, completion.cancelled)
                         : executeReturn(false, result)
                 })
                 await completion.done
-                return snapshot ?? executeReturn(true)
+                return snapshot ?? executeReturn(true, completion.cancelled)
             }
             // execute function
             const execute = async (
@@ -957,11 +1003,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     promise: responsePromise,
                 })
                 // A synchronous watcher can join as soon as the loading entry is visible.
-                const listeners = new Set<ReadListener>()
-                const completion = {
-                    listeners,
-                    done: _completeRead(hashKey, loading, responsePromise, listeners),
-                }
+                const completion = _beginRead(hashKey, loading, responsePromise)
                 readCompletions.set(loading, completion)
                 _linkQuery(_prepareLink(owner, hashKey, options.group), loading)
                 return settledSnapshot(completion, own)
@@ -1070,7 +1112,19 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 isError: query?.isError ?? false,
                 aborted,
             })
-            const mutate = _createMutation(owner, isRef(payload) ? payload : undefined)
+            const mutate = _createMutation(owner)
+            const reconcileKey = (key: AnyKey) => {
+                // A custom getter or an array provides no unambiguous writable ID field.
+                const draft = unref(payload)
+                if (!draft || typeof draft !== 'object' || Array.isArray(draft) || typeof keyProperty === 'function') {
+                    return
+                }
+                const field = typeof keyProperty === 'object' ? keyProperty.name : keyProperty
+                if (!_checkKeyValue(_getKeyValue(draft))) {
+                    // eslint-disable-next-line ts/no-use-before-define
+                    ignoreUpdates(() => Reflect.set(draft, field, key))
+                }
+            }
             const syncPayload = (data: TResponse[]) => {
                 if (isRef(payload) && !options.disablePayloadSync) {
                     // eslint-disable-next-line ts/no-use-before-define
@@ -1130,7 +1184,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const send = () => action === StoreRepositoryAction.update
                     ? repository.update(newData, newParams, repositorySubmitOptions)
                     : repository.create(newData, newParams, repositorySubmitOptions)
-                const { aborted, query } = await mutate(action, newParams, send, syncPayload)
+                const finishDraft = isRef(payload) && !options.disablePayloadSync
+                    ? beginDraft(payload, newData, syncPayload, reconcileKey)
+                    : undefined
+                const { aborted, query } = await mutate(action, newParams, send, finishDraft)
                 return executeReturn(aborted, query)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteSubmitHandlers(
