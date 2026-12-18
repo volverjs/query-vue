@@ -231,11 +231,6 @@ export function initAutoExecuteReadHandlers<TResult>(
         stopHandler = watchStopHandler
     }
 
-    // the call's own execution: awaiting the action settles on it
-    const execution = immediate && normalizedExecuteWhen.value
-        ? execute(unref(params) as ParamMap)
-        : undefined
-
     // execute on window focus
     if (autoExecuteOnWindowFocus) {
         const focused = useWindowFocus()
@@ -259,6 +254,10 @@ export function initAutoExecuteReadHandlers<TResult>(
         executeOnFocusStopHandler?.()
         documentVisibilityStopHandler?.()
     }
+    // The first execution can synchronously dispose the scope that owns these watchers.
+    const execution = immediate && normalizedExecuteWhen.value
+        ? execute(unref(params) as ParamMap)
+        : undefined
     return { stop, ignoreUpdates, execution }
 }
 
@@ -328,11 +327,6 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         stopHandler = watchStopHandler
     }
 
-    // the call's own execution: awaiting the action settles on it
-    const execution = immediate && normalizedExecuteWhen.value
-        ? resubmit(unref(payload), unref(params) as ParamMap)
-        : undefined
-
     // execute on window focus
     if (autoExecuteOnWindowFocus) {
         const focused = useWindowFocus()
@@ -356,6 +350,10 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         executeOnFocusStopHandler?.()
         documentVisibilityStopHandler?.()
     }
+    // A watcher of the initial submission can dispose this scope before resubmit returns.
+    const execution = immediate && normalizedExecuteWhen.value
+        ? resubmit(unref(payload), unref(params) as ParamMap)
+        : undefined
     return { stop, ignoreUpdates, execution }
 }
 

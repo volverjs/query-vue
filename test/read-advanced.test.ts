@@ -470,6 +470,55 @@ describe('read advanced', () => {
         expect(store.items.size).toBe(0)
     })
 
+    it.each([1, 2])('keeps the active query when the replacement for page %i is disposed during publication', async (page) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `dispose-incoming-${page}`)()
+        const active = effectScope()
+        const incoming = effectScope()
+        const first = active.run(() => store.read({ page: 1 }, { name: 'q' }))!
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await first
+        const committed = store.queries.get('q')
+        const stop = watch(() => [...store.hashes.values()].find(entry => entry.promise), () => {
+            stop()
+            incoming.stop()
+            store.cleanUp()
+        }, { flush: 'sync' })
+        const replacement = incoming.run(() => store.read({ page }, { name: 'q', persistence: 0 }))!
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await replacement).item?.id).toBe('fresh')
+        expect(store.queries.get('q')).toBe(committed)
+        expect(first.item.value?.id).toBe(page === 1 ? 'fresh' : 'initial')
+        expect(store.hashes.size).toBe(1)
+        active.stop()
+        store.cleanUp()
+        expect(store.hashes.size).toBe(0)
+    })
+
+    it.each([false, true])('keeps the active subscription while detaching the old page (sweep first: %s)', async (sweepFirst) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `dispose-during-detach-${sweepFirst}`)()
+        const first = store.read({ page: 1 }, { name: 'q', keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await first
+        const [entry] = store.hashes.values()
+        const incoming = effectScope()
+        const stop = watch(() => entry.storeQueries.has('q'), () => {
+            stop()
+            if (sweepFirst) {
+                store.cleanUp()
+            }
+            incoming.stop()
+            store.cleanUp()
+        }, { flush: 'sync' })
+        const replacement = incoming.run(() => store.read({ page: 2 }, { name: 'q' }))!
+        respond[1]({ ok: true, data: [{ id: 'second' }] })
+        expect((await replacement).item?.id).toBe('second')
+        expect(first.item.value?.id).toBe('initial')
+        expect(entry.storeQueries.has('q')).toBe(true)
+        expect(store.hashes.size).toBe(1)
+    })
+
     it('does not release another owner publishing under the same name', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, 'dispose-during-replacement')()

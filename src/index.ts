@@ -178,20 +178,32 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         const _currentHash = (hashKey: string) => toRaw(storeHashes.value.get(hashKey))
 
+        // Synchronous item watchers can sweep before the hash publishes its new keys.
+        const pendingKeys = new WeakMap<StoreRepositoryHash, unknown[]>()
         const _cacheRows = (hashKey: string, owner: StoreRepositoryHash | undefined, data: TResponse[]) => {
             const keys: unknown[] = []
-            for (const item of data) {
-                const key = _getKeyValue(item)
-                // Writing one row can synchronously start a replacement request.
-                if (_currentHash(hashKey) !== owner) {
-                    break
+            if (owner) {
+                pendingKeys.set(owner, keys)
+            }
+            try {
+                for (const item of data) {
+                    const key = _getKeyValue(item)
+                    // Writing one row can synchronously start a replacement request.
+                    if (_currentHash(hashKey) !== owner) {
+                        break
+                    }
+                    if (_checkKeyValue(key)) {
+                        keys.push(key)
+                        storeItems.value.set(key, item)
+                    }
                 }
-                if (_checkKeyValue(key)) {
-                    keys.push(key)
-                    storeItems.value.set(key, item)
+                return keys
+            }
+            finally {
+                if (owner) {
+                    pendingKeys.delete(owner)
                 }
             }
-            return keys
         }
 
         type HashUpdate = Partial<StoreRepositoryHash<TResponse>> & {
@@ -380,13 +392,33 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
+        const _discardPending = (name: string, query: StoreRepositoryQuery) => {
+            pendingLinks.delete(name)
+            // Removing a previous subscription can itself dispose the replacement.
+            // Restore only the pages that still belong to the committed query.
+            const current = storeQueries.value.get(name)
+            if (current?.enabled) {
+                for (const key of current.storeHashes) {
+                    if (_linkedHashes(name)?.has(key)) {
+                        storeHashes.value.get(key)?.storeQueries.add(name)
+                    }
+                }
+            }
+            _detachPrevious(name, query.storeHashes)
+        }
+
         const _disableQuery = (owner: QueryOwner) => {
             const { name, link } = owner
             const pending = pendingLinks.get(name)
+            const current = toRaw(storeQueries.value.get(name))
             if (pending?.owner === owner) {
+                if (current?.enabled && current !== link) {
+                    _discardPending(name, pending.query)
+                    return
+                }
                 pending.query.enabled = false
             }
-            if (link && toRaw(storeQueries.value.get(name)) === link) {
+            if (link && current === link) {
                 storeQueries.value.set(name, { ...link, enabled: false })
             }
         }
@@ -404,25 +436,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return { owner, cleanup, release: owned ? undefined : cleanup }
         }
 
-        const _unlinkQuery = (name: string, mode: 'reset' | 'remove') => {
-            const query = storeQueries.value.get(name)
-            const previous = new Set(query?.storeHashes)
-            pendingLinks.get(name)?.query.storeHashes.forEach(key => previous.add(key))
-            // Clearing the link can itself trigger a new read under the same name.
-            pendingLinks.delete(name)
-            if (mode === 'reset') {
-                query?.storeHashes.clear()
-            }
-            else {
-                storeQueries.value.delete(name)
-            }
-            _detachPrevious(name, previous)
-        }
-
         const _cleanUpQueries = () => {
             pendingLinks.forEach(({ query }, name) => {
                 if (!query.enabled) {
-                    _unlinkQuery(name, 'remove')
+                    _discardPending(name, query)
                 }
             })
             storeQueries.value.forEach((item, name) => {
@@ -439,9 +456,17 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         }
 
         const _cleanUpHashes = () => {
-            storeHashes.value.forEach((item, name) => {
-                if (item.storeQueries.size === 0) {
-                    storeHashes.value.delete(name)
+            // Until a replacement commits, its predecessor can still need the old pages.
+            const retained = new Set<string>()
+            for (const name of pendingLinks.keys()) {
+                const current = storeQueries.value.get(name)
+                if (current?.enabled) {
+                    current.storeHashes.forEach(key => retained.add(key))
+                }
+            }
+            storeHashes.value.forEach((item, key) => {
+                if (item.storeQueries.size === 0 && !retained.has(key)) {
+                    storeHashes.value.delete(key)
                 }
             })
         }
@@ -451,6 +476,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const referencedKeys = new Set<unknown>()
             for (const hash of storeHashes.value.values()) {
                 hash.keys?.forEach(key => referencedKeys.add(key))
+                pendingKeys.get(toRaw(hash))?.forEach(key => referencedKeys.add(key))
             }
             // drop items that are no longer referenced to avoid unbounded growth
             storeItems.value.forEach((_item, key) => {
@@ -572,10 +598,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         const getQueryByName = (name: string | Ref<string>) => _queryByName(name)
 
         const resetQuery = (name: string) => {
-            if (_linkedHashes(name)) {
-                _unlinkQuery(name, 'reset')
-                cleanUp()
+            const query = storeQueries.value.get(name)
+            const pending = pendingLinks.get(name)
+            if (!query && !pending) {
+                return
             }
+            // Unlike owner cleanup, an explicit reset clears both links by name.
+            const previous = new Set(query?.storeHashes)
+            pending?.query.storeHashes.forEach(key => previous.add(key))
+            pendingLinks.delete(name)
+            query?.storeHashes.clear()
+            _detachPrevious(name, previous)
+            cleanUp()
         }
 
         const _queryStatus = (storeQuery: ReturnType<typeof getQueryByName>) =>

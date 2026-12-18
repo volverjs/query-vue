@@ -1,9 +1,10 @@
 import { Hash } from '@volverjs/data/hash'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { effectScope, nextTick, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { createTestRepository } from './repository'
-import { fetchMock, setupStoreTest } from './utils'
+import { fetchMock, manualRepository, setupStoreTest } from './utils'
 
 type Entity = { id: string }
 const repositoryHttp = createTestRepository<Entity>()
@@ -52,6 +53,60 @@ describe('store', () => {
         expect(getQueryByName('my-query').value?.data).toEqual([])
         // and the item is evicted because no living hash references it anymore
         expect(getItemByKey('12345').value).toBeUndefined()
+    })
+
+    it.each(['read', 'submit'])('keeps normalized rows when an item watcher sweeps during %s', async (action) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `sweep-rows-${action}`)()
+        const stop = watch(store.getItemByKey('second'), (item) => {
+            if (item) {
+                store.cleanUp()
+            }
+        }, { flush: 'sync' })
+        const rows = [{ id: 'first' }, { id: 'second' }, { id: 'third' }]
+        const result = action === 'read'
+            ? store.read({}, { keepAlive: true })
+            : store.submit(rows, {}, { keepAlive: true })
+        respond[0]({ ok: true, data: rows })
+        const snapshot = await result
+        stop()
+        expect(snapshot.data).toEqual(rows)
+        expect(result.data.value).toEqual(rows)
+        expect(store.getItemByKey('second').value?.id).toBe('second')
+    })
+
+    it.each(['read', 'submit'])('stops focus and visibility events when the initial %s disposes its scope', async (action) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `dispose-events-${action}`)()
+        const scope = effectScope()
+        const stop = watch(() => store.hashes.size, () => {
+            stop()
+            scope.stop()
+        }, { flush: 'sync' })
+        const options = { name: 'q', autoExecuteOnWindowFocus: true, autoExecuteOnDocumentVisibility: true }
+        const first = scope.run(() => action === 'read'
+            ? store.read({}, options)
+            : store.submit({ id: '1' }, {}, options))!
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await first
+        store.cleanUp()
+        const visibility = vi.spyOn(document, 'visibilityState', 'get')
+        try {
+            window.dispatchEvent(new Event('blur'))
+            visibility.mockReturnValue('hidden')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await nextTick()
+            window.dispatchEvent(new Event('focus'))
+            visibility.mockReturnValue('visible')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await nextTick()
+            expect(respond).toHaveLength(1)
+            expect(store.queries.has('q')).toBe(false)
+        }
+        finally {
+            visibility.mockRestore()
+            first.stop()
+        }
     })
 
     it('cleanUp removes disabled queries, their hashes and orphan items', async () => {
