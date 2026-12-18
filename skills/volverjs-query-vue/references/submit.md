@@ -78,15 +78,21 @@ async function saveUser(username: string) {
   execution, while the status flags describe the query. Use `error` for details when available.
 - Awaiting the action waits only for its initial execution. Calling `execute()` submits again:
   `await execute()` can send a second POST or PUT and create a duplicate record. It does not
-  join a pending `autoExecute` submission. Observe `isLoading`, `isSuccess` and `isError` for
-  automatic submissions. For a manual submission, call `execute()` once and keep the returned
-  promise if you need to await it again.
+  join a pending `autoExecute` submission. For a manual submission, call `execute()` once
+  and keep the returned promise if you need to await it again.
+- To observe later automatic submissions through `isLoading`, `isSuccess` and `isError`
+  after `await`, create `submit()` in component `setup()` or another active effect scope.
+  Outside a scope, awaiting the initial execution normally stops the watchers when it
+  settles, so later payload edits no longer trigger submissions.
+- To keep automatic submissions outside a scope, use `keepAlive: true` and call `stop()`
+  when done. With this option `cleanup()` does nothing and `stop()` retains the query.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not submit twice.
-- With no owning effect scope (an event handler), awaiting also releases the query once it
-  settles, unless `keepAlive: true`.
+- If you create an action outside a scope with the default `keepAlive: false`, call
+  `cleanup()` when done unless you awaited the action and it started an initial execution.
+  Awaiting a manual `execute()` promise alone does not release the query.
 - On 2.0.x the object is not awaitable: `await submit(...)` returns it at once and `isSuccess` is
   a `ComputedRef`, always truthy. There, use `immediate: false` and `await execute()`.
 
