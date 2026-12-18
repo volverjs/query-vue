@@ -20,11 +20,13 @@ function defineStoreRepository<TRequest, TResponse = TRequest>(
 ## Repository
 
 Any `@volverjs/data` repository works; `RepositoryHttp` is the common one.
+This example uses data 3.x (supported since query-vue 2.1.3). With data 2.x, use
+`prefixUrl` instead of `prefix`. Never pass both keys.
 
 ```ts
 import { HttpClient, RepositoryHttp } from '@volverjs/data'
 
-const httpClient = new HttpClient({ prefixUrl: 'https://my-domain.com' })
+const httpClient = new HttpClient({ prefix: 'https://my-domain.com' })
 
 // The template maps params to the URL. `:id?` is an optional path segment;
 // any param not consumed by the template is appended as a query-string value.

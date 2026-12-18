@@ -58,11 +58,18 @@ no longer referenced by any hash, so the store stays bounded.
 ## Install
 
 ```bash
-pnpm add @volverjs/query-vue @volverjs/data pinia vue
+# Node.js 22 or later
+pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
+
+# Node.js 19 to 21
+npm install @volverjs/query-vue @volverjs/data@2 @vueuse/core@^14.3.0 pinia@4 vue@3
 ```
 
-`@volverjs/data`, `pinia`, and `vue` are peer dependencies. Pinia must be
+`@volverjs/data`, `@vueuse/core`, `pinia` and `vue` are peer dependencies. Pinia must be
 [installed in the app](https://pinia.vuejs.org/getting-started.html) before any store is used.
+Check the installed data version before configuring `HttpClient`: query-vue 2.1.3 supports
+both data 2.x (`prefixUrl`) and 3.x (`prefix`, Node.js 22 or later). On Node.js 19 to 21,
+use data 2.x and VueUse 14.3 or later on the 14.x line.
 
 ## Quick start: define a store
 
@@ -77,7 +84,7 @@ import { defineStoreRepository } from '@volverjs/query-vue'
 
 export type User = { id?: number, username: string }
 
-const httpClient = new HttpClient({ prefixUrl: 'https://my-domain.com' })
+const httpClient = new HttpClient({ prefix: 'https://my-domain.com' })
 // ':id?' is an optional path segment; other params become query string
 const usersRepository = new RepositoryHttp<User>(httpClient, 'users/:id?')
 
@@ -163,21 +170,27 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   window won't refetch. Force a network call with `execute(true)`; bypass caching with
   `persistence: 0`.
 - **Branch on awaited values, never on refs.** Since 2.1.0 every action is awaitable:
-  `const { isSuccess, error } = await remove({ id })` waits for the request and yields plain
-  booleans (it never rejects). The non-awaited object holds refs, and `if (isSuccess)` on a
-  `ComputedRef` is always true. On 2.0.x, create the action with `immediate: false` and
-  `await execute()` instead. Awaited outside `setup()` (event handlers), the action releases
-  its query once it settles.
+  `const { aborted, isSuccess, isError } = await remove({ id })` yields plain flags.
+  For an isolated operation, check `!aborted && isSuccess && !isError`. The non-awaited
+  object holds refs, and `if (isSuccess)` on a `ComputedRef` is always true. On 2.0.x,
+  create the action with `immediate: false` and `await execute()` instead.
+- **Isolate outcomes in 2.1.3.** A snapshot describes the query at settlement. Overlapping
+  calls can report another execution's result even when `aborted` is false. Use separate
+  unnamed actions for different records. Serialize calls that reuse a name, an action handle
+  or the same action and parameters. Different names do not isolate a shared cache entry.
 - **Prefer `isLoading`/`isSuccess`/`status` over inspecting `data`** to detect state. `data` is
   always an array (empty when there's nothing), so `data.length === 0` is "empty", not "not loaded".
 - **Error handling.** `RepositoryHttp` (via `ky`) rejects on non-2xx; the action catches it and
   sets `isError`/`error`/`errors`. Render from those refs.
-- **Cleanup & `keepAlive`.** When the effect scope that created an action is disposed (component
-  unmount, `effectScope().stop()`, a Pinia setup store's `$dispose()`), its query is disabled and
-  eventually cleaned up. With no scope (event handlers), awaiting the action releases its query
-  once it settles; an action created there and not awaited needs `cleanup()`.
-  Pass `keepAlive: true` to keep a query (and its cache) alive across unmounts, useful for data
-  shared between routes. Disable the idle cleanup entirely with `cleanUpEvery: 0` (or `false`).
+- **Cleanup & `keepAlive`.** Create actions in an active effect scope to keep watching after
+  `await` until scope disposal. Outside a scope, awaiting the action releases its initial
+  execution only once. With the default `keepAlive: false`, call `cleanup()` yourself if
+  there was no initial execution, you did not await the action, or you reused `execute()`
+  after release. Clean up after the last manual run.
+  With `keepAlive: true`, `cleanup()` does nothing. Use `stop()` on `read()` or `submit()`
+  to stop watching future changes without disabling the query. In 2.1.3 neither method
+  cancels a pending debounce callback or an in-flight request. Disable the store's idle
+  cleanup with `cleanUpEvery: 0` (or `false`).
 - **`autoExecute` is debounced.** It re-runs on reactive `params`/`payload` changes;
   `defaultDebounce` (store) or `autoExecuteDebounce` (per call) controls the delay (default `0`).
 - **One store per resource, created once.** Reusing the same store `name` across modules returns

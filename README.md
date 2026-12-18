@@ -26,18 +26,25 @@ maintained with ❤️ by
 
 ## Install
 
-The npm package supports Node.js 19 or newer with compatible peer dependencies. On Node.js versions below 22, use VueUse 14.3 or later on the 14.x line.
+Starting with `@volverjs/query-vue` 2.1.3, you can use `@volverjs/data` 2.x or 3.x. The store API is the same with either version.
+
+- On Node.js 22 or later, use `@volverjs/data` 3.x with `prefix` as shown below. When upgrading, also [update your ky hooks](https://github.com/volverjs/data/blob/v3.0.0/README.md#migrating-from-2x).
+- Existing `@volverjs/data` 2.x clients keep `prefixUrl`. On Node.js 19 to 21, use this version with VueUse 14.3 or later on the 14.x line.
+
 For development, use Node.js 26 LTS (`nvm use`) and pnpm 12.
 
 ```bash
-# pnpm
-pnpm add @volverjs/query-vue
+# pnpm (Node.js 22+)
+pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
 
-# yarn
-yarn add @volverjs/query-vue
+# yarn (Node.js 22+)
+yarn add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
 
-# npm
-npm install @volverjs/query-vue --save
+# npm (Node.js 22+)
+npm install @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
+
+# npm (Node.js 19 to 21)
+npm install @volverjs/query-vue @volverjs/data@2 @vueuse/core@^14.3.0 pinia@4 vue@3
 ```
 
 ## Getting started
@@ -57,9 +64,9 @@ export type User = {
     username: string
 }
 
-/* Create an HttpClient instance */
+/* With @volverjs/data 2.x use prefixUrl instead of prefix. */
 const httpClient = new HttpClient({
-    prefixUrl: 'https://my-domain.com'
+    prefix: 'https://my-domain.com'
 })
 
 /* Create a RepositoryHttp instance */
@@ -226,7 +233,7 @@ parameters.value = {
 // `read()` will be re-executed
 ```
 
-`autoExecute` can be stopped with `stop()` function:
+Use `stop()` to stop watching for further parameter changes. In 2.1.3 this does not cancel a pending debounce timer or an in-flight request:
 
 ```ts
 const parameters = ref({
@@ -239,7 +246,7 @@ const { data, stop } = read(parameters, {
 // ...
 
 stop()
-// `read()` will not be re-executed
+// Later parameter changes no longer schedule reads.
 ```
 
 A reactive parameters update can be ignored with `ignoreUpdates` function:
@@ -734,19 +741,26 @@ const {
 
 ## Await
 
-The object returned by `read()`, `submit()` and `remove()` is awaitable, like the one returned by VueUse's `useFetch`. Awaiting it waits for the execution started by the call and resolves to the same plain snapshot that `execute()` resolves to: booleans and values, not refs.
+Awaiting `read()`, `submit()` or `remove()` waits for the execution started by that call. Like `await execute()`, it returns a snapshot with plain values rather than refs.
+
+**In 2.1.3, this is a snapshot of the query, not a receipt for an individual request.** If two calls share a `name` or reuse one action's `execute()` concurrently, the first can report the second's success, error or data. No combination of flags can distinguish those outcomes. A repository without an abort handler can finish both requests.
+
+The examples below assume isolated operations. For different records, create a separate action per call and omit `name`. Calls with the same action and parameters can share a cache entry even with different names. If you need individual outcomes, serialize requests that can share state, including retries, and avoid automatic re-execution while waiting.
 
 ```ts
 const { remove } = useUsersStore()
 
 async function deleteUser(id: string) {
-    const { isSuccess, error } = await remove({ id })
-    if (isSuccess) {
-        // the DELETE request succeeded
+    const { aborted, isSuccess, isError, error } = await remove({ id })
+    if (aborted) {
+        return
     }
-    else {
-        // the DELETE request failed, `error` tells why
-        console.error(error)
+    if (isError) {
+        console.error(error?.message ?? 'Could not delete the user')
+        return
+    }
+    if (isSuccess) {
+        console.log('User deleted')
     }
 }
 ```
@@ -755,11 +769,11 @@ The snapshot contains:
 
 ```ts
 const {
-    /* Boolean that indicates if the request has succeeded */
+    /* Whether any entry in the query succeeded */
     isSuccess,
-    /* Boolean that indicates if the request has failed */
+    /* Whether any entry in the query failed */
     isError,
-    /* Boolean that indicates if the request has been aborted */
+    /* Whether this execution was cancelled or stopped waiting for a shared request */
     aborted,
     /* The first error, if any */
     error,
@@ -778,35 +792,61 @@ const {
 
 Awaiting follows these rules:
 
-- it never rejects: a failed request (also one that cannot be built, for example because of a missing path parameter) resolves with `isError: true` and its `error`, an aborted request (for example one replaced by an `execute()` with other parameters) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 2.0.x, a `read()` that fails without an HTTP response (a network error, an invalid JSON body) is reported as aborted, so do not treat `aborted` as a success;
-- it settles on the execution started by the call only: with `autoExecute`, the executions started later by a parameters change do not change the result, await `execute()` to wait for one of them;
-- when the call starts no execution (`immediate: false`, or `executeWhen` false when the action is called), it resolves at once to the current snapshot and sends no request, so `isSuccess` stays `false` until an execution succeeds;
+- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. A cancelled reader can see a successful cached result after switching parameters;
+- with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
+- with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
+- throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
+- awaiting the action does not wait for a later `autoExecute` run. To observe later runs after `await`, create `read()` or `submit()` in an active Vue effect scope such as component `setup()`. Outside a scope, awaiting the initial execution stops the watchers when it settles unless you set `keepAlive: true`;
+- observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
+- when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
 
-The awaited values are plain, they do not update. Keep the returned object to use both the result and the reactive fields:
+For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 
 ```ts
 const users = read()
-const { isSuccess } = await users
-// `isSuccess` is a boolean, `users.data` is still a reactive array
+const { aborted, isSuccess, isError, data } = await users
+if (!aborted && isSuccess && !isError) {
+    console.log(data.length)
+}
+// `users.data` is still a reactive ref.
 ```
 
 Before `2.1.0` awaiting an action returned the object itself at once. If your code awaits an action and then uses its refs (`data.value`, or binds them in the template after a top-level `await` in `<script setup>`), drop the `await` or keep the returned object and await it on its own as above.
 
-To execute an action later and wait for it, create it with `immediate: false` and await `execute()`:
+To reuse an action, create it with `immediate: false` and wait for each `execute()` to finish before starting the next. Keep the handle local to the batch and do not run overlapping batches for the same records.
 
 ```ts
-const { execute } = remove(undefined, { immediate: false })
+const { remove } = useUsersStore()
 
-async function deleteUser(id: string) {
-    const { isSuccess } = await execute({ id })
-    // ...
+async function deleteUsers(ids: string[]) {
+    const { execute, cleanup } = remove(undefined, { immediate: false })
+    const confirmed: string[] = []
+    try {
+        for (const id of ids) {
+            const { aborted, isSuccess, isError } = await execute({ id })
+            if (!aborted && isSuccess && !isError) {
+                confirmed.push(id)
+            }
+        }
+        return confirmed
+    }
+    finally {
+        cleanup()
+    }
 }
 ```
 
 The template refs of the provider components are not awaitable. If you expose the object returned by an action with `defineExpose()`, leave `then` out the same way (`const { then, ...exposed } = read()`), otherwise an `async` function that returns the component instance resolves to the snapshot instead.
 
-An action is cleaned up when the effect scope that created it is disposed: the component `setup()` when the component unmounts, but also an `effectScope()` or a Pinia setup store. An action created with no active scope, for example in an event handler as above, has no owner: when it is awaited, its query is released as soon as the awaited execution settles (unless `keepAlive` is `true`), and the next clean up drops it together with the items only that query referenced, so the reactive fields of the returned object go back to their empty values. If you create an action outside a scope and do not await it, call `cleanup()` when you no longer need it.
+### Action lifetime
+
+- **Inside an active Vue effect scope**, Vue stops the scope's watchers on disposal, for example when a component unmounts. By default the action also disables its query for the next store cleanup.
+- **Outside a scope**, awaiting the action itself runs `cleanup()` once for its initial execution, if one started. By default this disables the query and stops its watchers. If you skip that initial execution or do not await the action, call `cleanup()` yourself when done.
+- **Manual reuse:** a later `execute()` can enable the query again. Awaiting its promise or awaiting the original action again does not repeat the automatic release. For an unscoped action with `keepAlive: false`, call `cleanup()` after the last manual execution, even if you awaited the initial action.
+- **With `keepAlive: true`**, `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle to stop watching future changes without disabling the retained query.
+
+In 2.1.3, stopping watchers prevents new edits from scheduling work. Neither `stop()` nor `cleanup()` cancels an in-flight request or a callback already scheduled by `autoExecuteDebounce`. That callback can still send a request and re-enable the query. If a delayed write would be unsafe, use explicit submission instead of automatic submission.
 
 ## Components
 
