@@ -373,6 +373,32 @@ describe('read advanced', () => {
         expect(hashes.has(key)).toBe(false)
     })
 
+    it.each([false, true])('detaches an old hash before synchronous cleanup (shared: %s)', async (shared) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, queries, hashes, cleanUp } = defineStoreRepository<Entity>(repository, `sync-unlink-${shared}`)()
+        const options = { name: 'q', keepAlive: true }
+        const first = read({ page: 1 }, options)
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        await first
+        if (shared) {
+            await read({ page: 1 }, { name: 'other', keepAlive: true })
+        }
+        const [firstKey] = hashes.keys()
+        const stop = watch(() => queries.get('q'), () => cleanUp(), { flush: 'sync' })
+        const next = read({ page: 2 }, options)
+        stop()
+        respond[1]({ ok: true, data: [{ id: 'second' }] })
+        expect((await next).item?.id).toBe('second')
+        expect(hashes.has(firstKey)).toBe(shared)
+
+        const revisit = read({ page: 1 })
+        expect(respond).toHaveLength(shared ? 2 : 3)
+        if (!shared) {
+            respond[2]({ ok: true, data: [{ id: 'fresh' }] })
+        }
+        expect((await revisit).item?.id).toBe(shared ? 'first' : 'fresh')
+    })
+
     it('keeps both pages when a hash watcher appends to the same named group', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const { read, hashes } = defineStoreRepository<Entity>(repository, 'sync-hash-group')()
@@ -428,6 +454,77 @@ describe('read advanced', () => {
         respond[1]({ ok: true, data: [{ id: 'fresh' }] })
         expect((await refresh)?.item?.id).toBe('fresh')
         expect(joined.item.value?.id).toBe('fresh')
+    })
+
+    it.each([
+        { reset: true, success: true },
+        { reset: true, success: false },
+        { reset: false, success: true },
+        { reset: false, success: false },
+    ])('keeps the awaited read when a watcher unlinks it during publication: %o', async ({ reset, success }) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `sync-unlink-${reset}-${success}`)()
+        const options = { name: 'q', keepAlive: true }
+        const owner = read({ page: 1 }, options)
+        const joined = read({ page: 1 }, options)
+        const [key] = hashes.keys()
+        let next: typeof owner | undefined
+        const stop = watch(() => hashes.get(key), () => {
+            stop()
+            if (reset) {
+                owner.reset()
+            }
+            else {
+                next = read({ page: 2 }, options)
+            }
+        }, { flush: 'sync' })
+        const error = new Error('First request failed')
+        if (success) {
+            respond[0]({ ok: true, data: [{ id: 'first' }], metadata: { total: 5 } })
+        }
+        else {
+            fail[0](error)
+        }
+        for (const snapshot of await Promise.all([owner, joined])) {
+            expect(snapshot.aborted).toBe(false)
+            expect(snapshot.isSuccess).toBe(success)
+            expect(snapshot.isError).toBe(!success)
+            expect(snapshot.error).toBe(success ? undefined : error)
+            expect(snapshot.item?.id).toBe(success ? 'first' : undefined)
+            expect(snapshot.metadata?.total).toBe(success ? 5 : undefined)
+            expect(snapshot.query?.params).toEqual({ page: 1 })
+            expect(snapshot.query?.storeHashes.has(key)).toBe(true)
+        }
+        if (reset) {
+            expect(owner.data.value).toEqual([])
+            expect(hashes.size).toBe(0)
+        }
+        else {
+            expect(next?.isLoading.value).toBe(true)
+            respond[1]({ ok: true, data: [{ id: 'second' }] })
+            expect((await next)?.item?.id).toBe('second')
+            expect(owner.item.value?.id).toBe('second')
+        }
+    })
+
+    it('keeps a validated result if an item watcher resets the query during normalization', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, getItemByKey, hashes } = defineStoreRepository<Entity>(repository, 'sync-item-reset')()
+        const owner = read({ page: 1 })
+        const stop = watch(getItemByKey('first'), (row) => {
+            if (row) {
+                owner.reset()
+            }
+        }, { flush: 'sync' })
+        respond[0]({ ok: true, data: [{ id: 'first' }, { id: 'second' }] })
+        const snapshot = await owner
+        stop()
+        expect(snapshot.isSuccess).toBe(true)
+        expect(snapshot.data.map(row => row.id)).toEqual(['first', 'second'])
+        expect(snapshot.query?.params).toEqual({ page: 1 })
+        expect(hashes.size).toBe(0)
+        expect(owner.data.value).toEqual([])
+        expect(getItemByKey('second').value).toBeUndefined()
     })
 
     it.each(['success', 'error'])('keeps the settled %s when a later promise callback resets the query', async (outcome) => {
