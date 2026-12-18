@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest'
+import { ref, watch } from 'vue'
+import { defineStoreRepository } from '../src/index'
+import { manualRepository, setupStoreTest } from './utils'
+
+type Entity = { id: string, value?: string }
+
+describe('mutation settlement', () => {
+    setupStoreTest()
+
+    it.each(['submit', 'remove'])('preserves the %s result when a terminal watcher reuses the query name', async (action) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `terminal-${action}`)()
+        const options = { name: 'q', keepAlive: true }
+        const start = (id: string) => action === 'submit'
+            ? store.submit({ id }, {}, options)
+            : store.remove({ id }, options)
+        const first = start('1')
+        const [key] = store.hashes.keys()
+        let next: typeof first | undefined
+        const stop = watch(() => store.hashes.get(key), () => {
+            stop()
+            next = start('2')
+        }, { flush: 'sync' })
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        const result = await first
+        expect(result.isSuccess).toBe(true)
+        expect(result.aborted).toBe(false)
+        expect(result.query?.params.id).toBe('1')
+        expect(result.query?.isLoading).toBe(false)
+        expect(next?.isLoading.value).toBe(true)
+        respond[1]({ ok: true, data: [{ id: '2' }] })
+        expect((await next)?.isSuccess).toBe(true)
+        expect(first.query.value?.params.id).toBe('2')
+    })
+
+    it.each(['success', 'failure', 'empty', 'invalid'])('keeps a late submit %s out of a newer result and payload', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `late-submit-${outcome}`)()
+        const payload = ref({ id: '1', value: 'draft' })
+        const first = store.submit(payload, {}, { keepAlive: true })
+        const latest = first.execute({ id: '1', value: 'new' })
+        respond[1]({ ok: true, data: [{ id: '1', value: 'new' }], metadata: { revision: 2 } })
+        expect((await latest).item?.value).toBe('new')
+        if (outcome === 'failure') {
+            fail[0](new Error('Late failure'))
+        }
+        else if (outcome === 'empty') {
+            respond[0]({ ok: true })
+        }
+        else if (outcome === 'invalid') {
+            respond[0]({ ok: true, data: [{ id: '' }] })
+        }
+        else {
+            respond[0]({ ok: true, data: [{ id: '1', value: 'old' }], metadata: { revision: 1 } })
+        }
+        const result = await first
+        expect(result.isSuccess).toBe(outcome === 'success')
+        expect(result.isError).toBe(outcome !== 'success')
+        expect(result.item?.value).toBe(outcome === 'success' ? 'old' : undefined)
+        expect(first.isSuccess.value).toBe(true)
+        expect(first.metadata.value?.revision).toBe(2)
+        expect(store.getItemByKey('1').value?.value).toBe('new')
+        expect(payload.value.value).toBe('new')
+    })
+
+    it.each(['submit', 'remove'])('keeps a newer %s pending after an earlier failure', async (action) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `pending-${action}`)()
+        const start = () => action === 'submit' ? store.submit({ id: '1' }) : store.remove({ id: '1' })
+        const first = start()
+        const latest = start()
+        const error = new Error('First request failed')
+        fail[0](error)
+        expect((await first).error).toBe(error)
+        expect(latest.isLoading.value).toBe(true)
+        expect(latest.isError.value).toBe(false)
+        respond[1]({ ok: true, data: [{ id: '1' }] })
+        expect((await latest).isSuccess).toBe(true)
+    })
+
+    it('syncs two independent create payloads even when their params share a hash', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'independent-drafts')()
+        const a = ref({ id: '', value: 'a' })
+        const b = ref({ id: '', value: 'b' })
+        const first = store.submit(a)
+        const second = store.submit(b)
+        respond[1]({ ok: true, data: [{ id: '2', value: 'b' }] })
+        respond[0]({ ok: true, data: [{ id: '1', value: 'a' }] })
+        await Promise.all([first, second])
+        expect(a.value.id).toBe('1')
+        expect(b.value.id).toBe('2')
+        expect(second.item.value?.id).toBe('2')
+    })
+
+    it('keeps a shared payload at the latest submission across actions', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'shared-draft')()
+        const draft = ref({ id: '1', value: 'draft' })
+        const first = store.submit(draft)
+        const second = store.submit(draft)
+        respond[1]({ ok: true, data: [{ id: '1', value: 'new' }] })
+        respond[0]({ ok: true, data: [{ id: '1', value: 'old' }] })
+        await Promise.all([first, second])
+        expect(draft.value.value).toBe('new')
+    })
+
+    it('updates a live read after the submit query is swept without recreating its hash', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'swept-update')()
+        const active = store.read({}, { keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: '1', value: 'old' }] })
+        await active
+        const update = store.submit({ id: '1', value: 'edit' })
+        update.cleanup()
+        store.cleanUp()
+        respond[1]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+        await update
+        expect(active.item.value?.value).toBe('saved')
+        expect(store.hashes.size).toBe(1)
+    })
+
+    it('does not evict a reloaded row when an older removal settles last', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'late-remove')()
+        const first = store.remove({ id: '1' })
+        const latest = store.remove({ id: '1' })
+        respond[1]({ ok: true })
+        await latest
+        const active = store.read({}, { keepAlive: true })
+        respond[2]({ ok: true, data: [{ id: '1', value: 'new' }] })
+        await active
+        respond[0]({ ok: true })
+        expect((await first).isSuccess).toBe(true)
+        expect(active.item.value?.value).toBe('new')
+    })
+
+    it('returns a swept submit without recreating a hash or orphaned rows', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'swept-submit')()
+        const first = store.submit({ id: '1' })
+        first.cleanup()
+        store.cleanUp()
+        const stop = watch(store.getItemByKey('1'), () => store.cleanUp(), { flush: 'sync' })
+        respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+        const result = await first
+        stop()
+        expect(result.isSuccess).toBe(true)
+        expect(result.item?.value).toBe('saved')
+        expect(store.queries.size).toBe(0)
+        expect(store.hashes.size).toBe(0)
+        expect(store.items.size).toBe(0)
+    })
+})

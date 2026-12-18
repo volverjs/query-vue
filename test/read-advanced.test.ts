@@ -519,6 +519,38 @@ describe('read advanced', () => {
         expect(store.hashes.size).toBe(1)
     })
 
+    it('protects every committed page when cleanup runs halfway through restoring a group', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'sweep-restoring-group')()
+        const options = { name: 'q', group: true, keepAlive: true }
+        const first = store.read({ page: 1 }, options)
+        const second = store.read({ page: 2 }, options)
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        respond[1]({ ok: true, data: [{ id: '2' }] })
+        await Promise.all([first, second])
+        const [a, b] = store.hashes.values()
+        const incoming = effectScope()
+        const stopA = watch(() => a.storeQueries.has('q'), (restored) => {
+            if (restored) {
+                store.cleanUp()
+            }
+        }, { flush: 'sync' })
+        const stopB = watch(() => b.storeQueries.has('q'), (linked) => {
+            if (!linked) {
+                incoming.stop()
+            }
+        }, { flush: 'sync' })
+        const third = incoming.run(() => store.read({ page: 3 }, { name: 'q' }))!
+        stopA()
+        stopB()
+        respond[2]({ ok: true, data: [{ id: '3' }] })
+        await third
+        store.cleanUp()
+        expect(first.data.value.map(row => row.id)).toEqual(['1', '2'])
+        expect(store.hashes.size).toBe(2)
+        expect(b.storeQueries.has('q')).toBe(true)
+    })
+
     it('does not release another owner publishing under the same name', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, 'dispose-during-replacement')()

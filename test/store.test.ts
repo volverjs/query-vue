@@ -75,20 +75,28 @@ describe('store', () => {
         expect(store.getItemByKey('second').value?.id).toBe('second')
     })
 
-    it.each(['read', 'submit'])('stops focus and visibility events when the initial %s disposes its scope', async (action) => {
+    it.each([
+        { action: 'read', immediate: true },
+        { action: 'submit', immediate: true },
+        { action: 'read', immediate: false },
+        { action: 'submit', immediate: false },
+    ])('stops focus and visibility events on first execution cleanup: %o', async ({ action, immediate }) => {
         const { repository, respond } = manualRepository<Entity>()
-        const store = defineStoreRepository<Entity>(repository, `dispose-events-${action}`)()
+        const store = defineStoreRepository<Entity>(repository, `dispose-events-${action}-${immediate}`)()
         const scope = effectScope()
+        let dispose = () => scope.stop()
         const stop = watch(() => store.hashes.size, () => {
             stop()
-            scope.stop()
+            dispose()
         }, { flush: 'sync' })
-        const options = { name: 'q', autoExecuteOnWindowFocus: true, autoExecuteOnDocumentVisibility: true }
+        const options = { name: 'q', immediate, autoExecuteOnWindowFocus: true, autoExecuteOnDocumentVisibility: true }
         const first = scope.run(() => action === 'read'
             ? store.read({}, options)
             : store.submit({ id: '1' }, {}, options))!
+        dispose = first.cleanup
+        const execution = immediate ? first : first.execute()
         respond[0]({ ok: true, data: [{ id: '1' }] })
-        await first
+        await execution
         store.cleanUp()
         const visibility = vi.spyOn(document, 'visibilityState', 'get')
         try {
@@ -106,6 +114,7 @@ describe('store', () => {
         finally {
             visibility.mockRestore()
             first.stop()
+            scope.stop()
         }
     })
 
