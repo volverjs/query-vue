@@ -70,8 +70,8 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   a data 3 adapter throwing `null` can leave `error` undefined. Check `isError` before using
   `error?.message` and provide a fallback message.
 - Awaiting the action waits for its initial execution, not subsequent `autoExecute` runs.
-  In 2.1.3, the snapshot reflects the query state at settlement. Await `execute()` to wait
-  for a later run.
+  Observe the reactive flags for automatic reads. Calling `execute()` starts a manual read,
+  which may use the cache, join a pending request or fetch again.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object

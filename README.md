@@ -796,7 +796,7 @@ Awaiting follows these rules:
 - with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
-- awaiting the action does not wait for a later `autoExecute` run. Await `execute()` to wait for a later manual run;
+- awaiting the action does not wait for a later `autoExecute` run. Observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
 
