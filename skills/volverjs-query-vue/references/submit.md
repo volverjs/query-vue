@@ -76,8 +76,11 @@ async function saveUser(username: string) {
 
 - Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
   execution, while the status flags describe the query. Use `error` for details when available.
-- Awaiting the action waits for its initial execution. With `autoExecute`, use `await execute()`
-  to wait for a later submission.
+- Awaiting the action waits only for its initial execution. Calling `execute()` submits again:
+  `await execute()` can send a second POST or PUT and create a duplicate record. It does not
+  join a pending `autoExecute` submission. Observe `isLoading`, `isSuccess` and `isError` for
+  automatic submissions. For a manual submission, call `execute()` once and keep the returned
+  promise if you need to await it again.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object

@@ -43,7 +43,8 @@ const { isSuccess, isError, error, errors, aborted, query, metadata } = await re
 - For different records, call `remove({ id })` separately without a shared `name`.
   Serialize calls that share a name, an action handle or the same parameters. A repository
   may not support cancellation, so starting a second DELETE need not stop the first.
-- Awaiting the action waits for its initial execution. Use `await execute()` for a later one.
+- Awaiting the action waits for its initial execution. Calling `execute()` starts another
+  DELETE. To wait for a manual deletion, await the promise returned by that call.
 - With `immediate: false` the call starts nothing, so awaiting resolves at once to the current
   snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
