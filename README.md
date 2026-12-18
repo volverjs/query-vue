@@ -796,11 +796,12 @@ Awaiting follows these rules:
 - with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
-- awaiting the action does not wait for a later `autoExecute` run. Observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
+- awaiting the action does not wait for a later `autoExecute` run. To observe later runs after `await`, create `read()` or `submit()` in an active Vue effect scope such as component `setup()`. Outside a scope, awaiting the initial execution stops the watchers when it settles unless you set `keepAlive: true`;
+- observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
 
-For an isolated read, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
+For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 
 ```ts
 const users = read()
@@ -838,7 +839,11 @@ async function deleteUsers(ids: string[]) {
 
 The template refs of the provider components are not awaitable. If you expose the object returned by an action with `defineExpose()`, leave `then` out the same way (`const { then, ...exposed } = read()`), otherwise an `async` function that returns the component instance resolves to the snapshot instead.
 
-An action is cleaned up when the effect scope that created it is disposed: the component `setup()` when the component unmounts, but also an `effectScope()` or a Pinia setup store. An action created with no active scope, for example in an event handler as above, has no owner: when it is awaited, its query is released as soon as the awaited execution settles (unless `keepAlive` is `true`), and the next clean up drops it together with the items only that query referenced, so the reactive fields of the returned object go back to their empty values. If you create an action outside a scope and do not await it, call `cleanup()` when you no longer need it.
+### Action lifetime
+
+- **Inside an active Vue effect scope**, Vue stops the scope's watchers on disposal, for example when a component unmounts. By default the action also disables its query for the next store cleanup.
+- **Outside a scope**, awaiting an action that started an initial execution runs `cleanup()` when that execution settles. By default this disables the query and stops the `read()` or `submit()` watchers. Later edits no longer trigger requests. If no initial execution started or you did not await the action itself, call `cleanup()` when done. Awaiting a manual `execute()` promise alone does not release the query.
+- **With `keepAlive: true`**, the action's `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle when you no longer want automatic runs. This stops the watchers without disabling the retained query.
 
 ## Components
 

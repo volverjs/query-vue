@@ -182,12 +182,13 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   always an array (empty when there's nothing), so `data.length === 0` is "empty", not "not loaded".
 - **Error handling.** `RepositoryHttp` (via `ky`) rejects on non-2xx; the action catches it and
   sets `isError`/`error`/`errors`. Render from those refs.
-- **Cleanup & `keepAlive`.** When the effect scope that created an action is disposed (component
-  unmount, `effectScope().stop()`, a Pinia setup store's `$dispose()`), its query is disabled and
-  eventually cleaned up. With no scope (event handlers), awaiting the action releases its query
-  once it settles; an action created there and not awaited needs `cleanup()`.
-  Pass `keepAlive: true` to keep a query (and its cache) alive across unmounts, useful for data
-  shared between routes. Disable the idle cleanup entirely with `cleanUpEvery: 0` (or `false`).
+- **Cleanup & `keepAlive`.** Create actions in an active effect scope to keep their watchers
+  running after `await` until scope disposal. Outside a scope, awaiting an action that started
+  an initial execution runs `cleanup()` when it settles. By default this disables the query
+  and stops automatic runs. Otherwise call `cleanup()` yourself when done.
+  With `keepAlive: true`, `cleanup()` does nothing. Call `stop()` on an unscoped `read()` or
+  `submit()` to stop its watchers without disabling the retained query. Disable the store's
+  idle cleanup with `cleanUpEvery: 0` (or `false`).
 - **`autoExecute` is debounced.** It re-runs on reactive `params`/`payload` changes;
   `defaultDebounce` (store) or `autoExecuteDebounce` (per call) controls the delay (default `0`).
 - **One store per resource, created once.** Reusing the same store `name` across modules returns
