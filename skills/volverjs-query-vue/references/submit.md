@@ -49,12 +49,29 @@ execute(newData, params, { signal })   // + per-call repositoryOptions
 
 ### Awaiting (since 2.1.0)
 
-The returned object is awaitable. `await submit(...)` waits for the POST/PUT the call started and
-resolves to the plain snapshot `execute()` resolves to: booleans and values, not refs.
+`await submit(...)` waits for the POST or PUT and returns a snapshot of the query. In 2.1.3,
+if submissions overlap, the flags and `item` can come from another submission. Use separate
+unnamed actions for different records. Serialize calls that share a name, an action handle
+or the same action and parameters. Two creates with different payloads can share a cache entry.
+
+Only navigate from an isolated submission. For example, prevent another save while this one
+is pending:
 
 ```ts
-const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await submit({ username: 'ada' })
-if (!aborted && isSuccess && !isError && item?.id != null) router.push(`/users/${item.id}`)
+const { submit } = useUsersStore()
+let saving = false
+async function saveUser(username: string) {
+  if (saving) return
+  saving = true
+  try {
+    const { aborted, isSuccess, isError, item } = await submit({ username })
+    if (!aborted && isSuccess && !isError && item?.id != null) {
+      await router.push(`/users/${item.id}`)
+    }
+  } finally {
+    saving = false
+  }
+}
 ```
 
 - Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the

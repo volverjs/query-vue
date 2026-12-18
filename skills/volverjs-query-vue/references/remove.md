@@ -37,9 +37,12 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, aborted, query, metadata } = await remove({ id: 1 })
 ```
 
-- Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
-  execution, while the status flags describe the query. A failed DELETE sets `isError`;
-  use `error` for details when available.
+- In 2.1.3, `aborted` describes the execution. `isSuccess` and `isError` describe the
+  query's current state, which may belong to a later DELETE. An earlier failure can look
+  successful even with `aborted: false`. Use the flags only for isolated operations.
+- For different records, call `remove({ id })` separately without a shared `name`.
+  Serialize calls that share a name, an action handle or the same parameters. A repository
+  may not support cancellation, so starting a second DELETE need not stop the first.
 - Awaiting the action waits for its initial execution. Use `await execute()` for a later one.
 - With `immediate: false` the call starts nothing, so awaiting resolves at once to the current
   snapshot and sends no request.
@@ -100,15 +103,25 @@ async function deleteUser(id: number) {
 }
 ```
 
-### Delete a different record later
+### Delete records in sequence
 
-Or create the action once in `setup()` and await `execute()` for each record:
+Keep the action local to a batch. Await each `execute()` before starting the next one,
+and do not start a second batch for the same records until the first finishes.
 
 ```ts
-const { execute } = remove(undefined, { immediate: false })
-async function deleteUser(id: number) {
-  const { aborted, isSuccess, isError } = await execute({ id })
-  if (!aborted && isSuccess && !isError) reload()
+const { remove } = useUsersStore()
+async function deleteUsers(ids: number[]) {
+  const { execute, cleanup } = remove(undefined, { immediate: false })
+  const confirmed: number[] = []
+  try {
+    for (const id of ids) {
+      const { aborted, isSuccess, isError } = await execute({ id })
+      if (!aborted && isSuccess && !isError) confirmed.push(id)
+    }
+    return confirmed
+  } finally {
+    cleanup()
+  }
 }
 ```
 

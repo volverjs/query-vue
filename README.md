@@ -741,7 +741,11 @@ const {
 
 ## Await
 
-The object returned by `read()`, `submit()` and `remove()` is awaitable, like the one returned by VueUse's `useFetch`. Awaiting it waits for the execution started by the call and resolves to the same plain snapshot that `execute()` resolves to: booleans and values, not refs.
+Awaiting `read()`, `submit()` or `remove()` waits for the execution started by that call. Like `await execute()`, it returns a snapshot with plain values rather than refs.
+
+**In 2.1.3, this is a snapshot of the query, not a receipt for an individual request.** If two calls share a `name` or reuse one action's `execute()` concurrently, the first can report the second's success, error or data. No combination of flags can distinguish those outcomes. A repository without an abort handler can finish both requests.
+
+The examples below assume isolated operations. For different records, create a separate action per call and omit `name`. Calls with the same action and parameters can share a cache entry even with different names. If you need individual outcomes, serialize requests that can share state, including retries, and avoid automatic re-execution while waiting.
 
 ```ts
 const { remove } = useUsersStore()
@@ -788,11 +792,11 @@ const {
 
 Awaiting follows these rules:
 
-- check `!aborted && isSuccess` before acting on success. Never rely on `isSuccess` alone: `aborted` describes this execution, while `isSuccess` describes the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
-- check `isError` as well. With `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use a separate, ungrouped query for a page if you need its individual outcome;
+- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
+- with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
-- awaiting the action waits for the execution it started, not a later `autoExecute` run. Await `execute()` to wait for a specific later run. In 2.1.3, the snapshot reflects the query state at settlement, which can include data from another execution;
+- awaiting the action does not wait for a later `autoExecute` run. Await `execute()` to wait for a later manual run;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
 
@@ -803,7 +807,7 @@ The unreleased runtime changes how overlapping operations settle:
 - If overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data.
 - If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
 
-The awaited values are plain, they do not update. Keep the returned object to use both the result and the reactive fields:
+For an isolated read, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 
 ```ts
 const users = read()
@@ -816,14 +820,26 @@ if (!aborted && isSuccess && !isError) {
 
 Before `2.1.0` awaiting an action returned the object itself at once. If your code awaits an action and then uses its refs (`data.value`, or binds them in the template after a top-level `await` in `<script setup>`), drop the `await` or keep the returned object and await it on its own as above.
 
-To execute an action later and wait for it, create it with `immediate: false` and await `execute()`:
+To reuse an action, create it with `immediate: false` and wait for each `execute()` to finish before starting the next. Keep the handle local to the batch and do not run overlapping batches for the same records.
 
 ```ts
-const { execute } = remove(undefined, { immediate: false })
+const { remove } = useUsersStore()
 
-async function deleteUser(id: string) {
-    const { aborted, isSuccess, isError } = await execute({ id })
-    return !aborted && isSuccess && !isError
+async function deleteUsers(ids: string[]) {
+    const { execute, cleanup } = remove(undefined, { immediate: false })
+    const confirmed: string[] = []
+    try {
+        for (const id of ids) {
+            const { aborted, isSuccess, isError } = await execute({ id })
+            if (!aborted && isSuccess && !isError) {
+                confirmed.push(id)
+            }
+        }
+        return confirmed
+    }
+    finally {
+        cleanup()
+    }
 }
 ```
 

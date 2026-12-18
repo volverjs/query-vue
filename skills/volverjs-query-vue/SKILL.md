@@ -171,11 +171,13 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   `persistence: 0`.
 - **Branch on awaited values, never on refs.** Since 2.1.0 every action is awaitable:
   `const { aborted, isSuccess, isError } = await remove({ id })` yields plain flags.
-  Check `!aborted && isSuccess && !isError` before acting on success. A cancelled execution
-  can see a successful query. The non-awaited object holds refs, and `if (isSuccess)` on a
-  `ComputedRef` is always true. On 2.0.x, create the action with `immediate: false` and
-  `await execute()` instead. Awaited outside `setup()` (event handlers), the action releases
-  its query once it settles.
+  For an isolated operation, check `!aborted && isSuccess && !isError`. The non-awaited
+  object holds refs, and `if (isSuccess)` on a `ComputedRef` is always true. On 2.0.x,
+  create the action with `immediate: false` and `await execute()` instead.
+- **Isolate outcomes in 2.1.3.** A snapshot describes the query at settlement. Overlapping
+  calls can report another execution's result even when `aborted` is false. Use separate
+  unnamed actions for different records. Serialize calls that reuse a name, an action handle
+  or the same action and parameters. Different names do not isolate a shared cache entry.
 - **Prefer `isLoading`/`isSuccess`/`status` over inspecting `data`** to detect state. `data` is
   always an array (empty when there's nothing), so `data.length === 0` is "empty", not "not loaded".
 - **Error handling.** `RepositoryHttp` (via `ky`) rejects on non-2xx; the action catches it and
