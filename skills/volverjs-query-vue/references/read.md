@@ -58,21 +58,23 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await read({ id: 1 })
 ```
 
-- A failed request (including a missing path parameter) resolves with `isError: true`.
-  A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x,
-  network errors and invalid JSON surface as `isError: true`. With data 2.0.x the same failures
-  can surface as `aborted: true`, so never treat `aborted` as a success.
+- Check `!aborted && isSuccess` and handle `isError` before using the data. A cancelled
+  execution can still see `isSuccess: true` from a cached successor. With `group: true`,
+  a successful page and a failed page can set both `isSuccess` and `isError`.
+- With `RepositoryHttp` from `@volverjs/data` 3.x, network errors and invalid JSON surface
+  as `isError: true`. With data 2.0.x the same failures can surface as `aborted: true`.
 - Throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3,
   a data 3 adapter throwing `null` can leave `error` undefined. Check `isError` before using
   `error?.message` and provide a fallback message.
-- Settles on the call's own execution only. With `autoExecute`, the executions a params change
-  starts later don't change the result; `await execute()` to wait for one of them.
+- Awaiting the action waits for its initial execution, not subsequent `autoExecute` runs.
+  In 2.1.3, the snapshot reflects the query state at settlement. Await `execute()` to wait
+  for a later run.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not fetch twice.
 - The snapshot does not update. Keep the returned object to use both:
-  `const users = read(); const { isSuccess } = await users` and bind `users.data` in the template.
+  `const users = read(); const { aborted, isSuccess, isError } = await users` and bind `users.data` in the template.
 - With no owning effect scope (an event handler), awaiting also releases the query once it
   settles, unless `keepAlive: true`.
 - On 2.0.x the object is not awaitable: `await read()` returns it at once and `isSuccess` is a

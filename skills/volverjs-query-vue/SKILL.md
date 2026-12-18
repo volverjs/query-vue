@@ -170,8 +170,9 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   window won't refetch. Force a network call with `execute(true)`; bypass caching with
   `persistence: 0`.
 - **Branch on awaited values, never on refs.** Since 2.1.0 every action is awaitable:
-  `const { isSuccess, error } = await remove({ id })` waits for the request and yields plain
-  booleans (it never rejects). The non-awaited object holds refs, and `if (isSuccess)` on a
+  `const { aborted, isSuccess, isError } = await remove({ id })` yields plain flags.
+  Check `!aborted && isSuccess && !isError` before acting on success. A cancelled execution
+  can see a successful query. The non-awaited object holds refs, and `if (isSuccess)` on a
   `ComputedRef` is always true. On 2.0.x, create the action with `immediate: false` and
   `await execute()` instead. Awaited outside `setup()` (event handlers), the action releases
   its query once it settles.
