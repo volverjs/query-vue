@@ -807,6 +807,7 @@ The unreleased runtime changes how overlapping operations settle:
 - An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item.
 - If overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data.
 - If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
+- Stopping a `read()` or `submit()` watcher also suppresses its pending debounced callback, including on scope disposal. It does not abort in-flight requests or prevent later manual execution. With `keepAlive: true`, use `stop()` rather than `cleanup()` to stop watching.
 
 For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 

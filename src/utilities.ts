@@ -1,4 +1,4 @@
-import type { IgnoredUpdater } from '@vueuse/core'
+import type { EventFilter, IgnoredUpdater } from '@vueuse/core'
 import type { Ref, WatchStopHandle } from 'vue'
 import type {
     ParamMap,
@@ -7,7 +7,7 @@ import type {
 } from './types'
 import {
     debounceFilter,
-
+    tryOnScopeDispose,
     useDocumentVisibility,
     useWindowFocus,
     watchIgnorable,
@@ -167,6 +167,21 @@ export class PendingRequest {
     }
 }
 
+function createAutoExecuteFilter(delay: number | Ref<number>) {
+    const debounce = debounceFilter(delay)
+    let stopped = false
+    const cancel = () => {
+        stopped = true
+        // VueUse 14.3 has no cancel method, so the callback must also check stopped.
+        if ('cancel' in debounce && typeof debounce.cancel === 'function') {
+            debounce.cancel()
+        }
+    }
+    tryOnScopeDispose(cancel)
+    const eventFilter: EventFilter = (invoke, options) => debounce(() => stopped ? undefined : invoke(), options)
+    return { eventFilter, cancel }
+}
+
 export function initAutoExecuteReadHandlers<TResult>(
     params: Ref<ParamMap> | ParamMap,
     execute: (
@@ -193,6 +208,7 @@ export function initAutoExecuteReadHandlers<TResult>(
     const normalizedExecuteWhen = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(params) as ParamMap))
+    const { eventFilter, cancel } = createAutoExecuteFilter(autoExecuteDebounce)
     // the handlers below do not await: `execute()` never rejects, a failure
     // lands in the query state
     // execute on params  change
@@ -205,10 +221,7 @@ export function initAutoExecuteReadHandlers<TResult>(
                         void execute(newParams)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
@@ -222,10 +235,7 @@ export function initAutoExecuteReadHandlers<TResult>(
                         void execute(unref(params) as ParamMap)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
@@ -250,6 +260,7 @@ export function initAutoExecuteReadHandlers<TResult>(
         })
     }
     const stop = () => {
+        cancel()
         stopHandler?.()
         executeOnFocusStopHandler?.()
         documentVisibilityStopHandler?.()
@@ -289,6 +300,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
     const normalizedExecuteWhen = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(payload), unref(params) as ParamMap))
+    const { eventFilter, cancel } = createAutoExecuteFilter(autoExecuteDebounce)
     // the handlers below do not await: `execute()` never rejects, a failure
     // lands in the query state
     // auto-submit on item or params change
@@ -301,10 +313,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
                         void resubmit(newPayload, newParams)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
@@ -318,10 +327,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
                         void resubmit(unref(payload), unref(params) as ParamMap)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
@@ -346,6 +352,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         })
     }
     const stop = () => {
+        cancel()
         stopHandler?.()
         executeOnFocusStopHandler?.()
         documentVisibilityStopHandler?.()

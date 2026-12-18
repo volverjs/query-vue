@@ -1,7 +1,7 @@
 import { Hash } from '@volverjs/data/hash'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, watch } from 'vue'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { createTestRepository } from './repository'
 import { fetchMock, manualRepository, setupStoreTest } from './utils'
@@ -115,6 +115,103 @@ describe('store', () => {
             visibility.mockRestore()
             first.stop()
             scope.stop()
+        }
+    })
+
+    it.each(['read', 'submit'])('drops a queued %s on stop, cleanup or scope disposal without blocking manual reuse', async (action) => {
+        vi.useFakeTimers()
+        try {
+            for (const mode of ['stop', 'cleanup', 'scope', 'retained']) {
+                const { repository, respond } = manualRepository<Entity>()
+                const store = defineStoreRepository<Entity>(repository, `queued-${action}-${mode}`, { cleanUpEvery: false })()
+                const scope = effectScope()
+                const input = ref({ id: '1' })
+                const options = { immediate: false, autoExecute: true, autoExecuteDebounce: 50, keepAlive: mode === 'retained' }
+                const handle = scope.run(() => action === 'read'
+                    ? store.read(input, options)
+                    : store.submit(input, {}, options))!
+                input.value.id = '2'
+                await nextTick()
+                expect(vi.getTimerCount()).toBeGreaterThan(0)
+                if (mode === 'scope' || mode === 'retained') {
+                    scope.stop()
+                }
+                else if (mode === 'cleanup') {
+                    handle.cleanup()
+                }
+                else {
+                    handle.stop()
+                }
+                await vi.advanceTimersByTimeAsync(60)
+                expect(respond, mode).toHaveLength(0)
+                const manual = handle.execute()
+                expect(respond).toHaveLength(1)
+                respond[0]({ ok: true, data: [{ id: '2' }] })
+                expect((await manual).isSuccess).toBe(true)
+                handle.cleanup()
+                scope.stop()
+                store.$dispose()
+            }
+        }
+        finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['read', 'submit'])('releasing an awaited %s suppresses its queued run but not a manual retry', async (action) => {
+        vi.useFakeTimers()
+        try {
+            const { repository, respond } = manualRepository<Entity>()
+            const store = defineStoreRepository<Entity>(repository, `release-queued-${action}`, { cleanUpEvery: false })()
+            const input = ref({ id: '1' })
+            const options = { name: 'q', autoExecute: true, autoExecuteDebounce: 50, disablePayloadSync: true }
+            const handle = action === 'read' ? store.read(input, options) : store.submit(input, {}, options)
+            input.value = { id: '2' }
+            await nextTick()
+            respond[0]({ ok: true, data: [{ id: '1' }] })
+            await handle
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(1)
+            expect(store.queries.get('q')?.enabled).toBe(false)
+            const retry = handle.execute()
+            respond[1]({ ok: true, data: [{ id: '2' }] })
+            await retry
+            expect(store.queries.get('q')?.enabled).toBe(true)
+            handle.cleanup()
+            store.cleanUp()
+            expect(store.queries.has('q')).toBe(false)
+        }
+        finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['read', 'submit'])('stops only the queued executeWhen callback of the selected %s', async (action) => {
+        vi.useFakeTimers()
+        const scope = effectScope()
+        try {
+            const { repository, respond } = manualRepository<Entity>()
+            const store = defineStoreRepository<Entity>(repository, `gate-${action}`, { cleanUpEvery: false })()
+            const gate = ref(false)
+            const options = { executeWhen: gate, autoExecuteDebounce: 50 }
+            const start = (id: string) => action === 'read' ? store.read({ id }, options) : store.submit({ id }, {}, options)
+            const [first, second] = scope.run(() => [start('1'), start('2')])!
+            gate.value = true
+            await nextTick()
+            first.stop()
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(1)
+            expect(first.isLoading.value).toBe(false)
+            expect(second.isLoading.value).toBe(true)
+            second.stop()
+            respond[0]({ ok: true, data: [{ id: '2' }] })
+            await nextTick()
+            await nextTick()
+            expect(second.isSuccess.value).toBe(true)
+        }
+        finally {
+            scope.stop()
+            vi.useRealTimers()
         }
     })
 
