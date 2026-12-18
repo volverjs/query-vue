@@ -574,6 +574,63 @@ describe('read advanced', () => {
         expect(first.item.value?.id).toBe('next')
     })
 
+    it('publishes a large snapshot and allows a subsequent refresh', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, 'large-read')()
+        const owner = read({}, { keepAlive: true })
+        const rows = Array.from({ length: 200_000 }, (_, index) => ({ id: String(index) }))
+        respond[0]({ ok: true, data: rows })
+        const snapshot = await owner
+        expect(snapshot.data).toHaveLength(rows.length)
+        expect(snapshot.data.at(-1)?.id).toBe('199999')
+        expect(owner.isLoading.value).toBe(false)
+        expect(owner.isSuccess.value).toBe(true)
+        expect([...hashes.values()][0].promise).toBeUndefined()
+
+        const refresh = owner.execute(true)
+        expect(respond).toHaveLength(2)
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await refresh).item?.id).toBe('fresh')
+    }, 15_000)
+
+    it.each([false, true])('keeps separate fallbacks when a later refresh reuses a displaced promise (directory: %s)', async (directory) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `read-reused-promise-${directory}`)()
+        const params = { page: 1 }
+        const options = { directory, persistence: 0 }
+        const cached = read(params, options)
+        respond[0]({ ok: true, data: [{ id: 'initial' }], metadata: { total: 1 } })
+        await cached
+
+        const send = repository.read
+        const shared = send()
+        repository.read = (params, options) => options?.key === 'shared' ? shared : send(params, options)
+        const reuse = { ...options, repositoryOptions: { key: 'shared' } }
+        const first = read(params, reuse)
+        const firstJoiner = read(params, { directory })
+        const middle = read(params, options)
+        respond[2]({ ok: true, data: [{ id: 'updated' }], metadata: { total: 2 } })
+        await middle
+        const latest = read(params, reuse)
+        const latestJoiner = read(params, { directory })
+        const error = new Error('Shared request failed')
+        fail[1](error)
+
+        for (const result of await Promise.all([first, firstJoiner])) {
+            expect(result.error).toBe(error)
+            expect(result.item?.id).toBe('initial')
+            expect(result.metadata?.total).toBe(1)
+        }
+        for (const result of await Promise.all([latest, latestJoiner])) {
+            expect(result.error).toBe(error)
+            expect(result.item?.id).toBe('updated')
+            expect(result.metadata?.total).toBe(2)
+        }
+        expect(latest.isLoading.value).toBe(false)
+        expect(latest.item.value?.id).toBe('updated')
+        expect(latest.error.value).toBe(error)
+    })
+
     it.each([false, true])('retains the original fallback for a displaced failed refresh (directory: %s)', async (directory) => {
         const { repository, respond, fail } = manualRepository<Entity>()
         const { read } = defineStoreRepository<Entity>(repository, `displaced-fallback-${directory}`)()

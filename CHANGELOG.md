@@ -5,11 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.3] - 2026-12-17
+## [2.1.3] - 2026-12-18
 
 ### Fixed
 
-- When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data.
+- When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.
+- Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.
 - A refresh started by a synchronous Vue watcher when a read succeeds or fails now updates the cache and finishes loading for all callers.
 
 ### Changed
