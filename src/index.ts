@@ -119,9 +119,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return undefined
         }
 
-        // A synchronous hash watcher can start another read before the query is
-        // linked. Its group must include the pending page, or replace it when ungrouped.
+        // Names can be reused. An action can release only the link it published.
+        type QueryOwner = { name: string, link?: StoreRepositoryQuery }
         const pendingLinks = new Map<string, Set<string>>()
+        const _prepareLink = (owner: QueryOwner, hashKey: string, group?: boolean) => {
+            // A synchronous watcher can append a page before the first link is visible.
+            const previous = pendingLinks.get(owner.name) ?? storeQueries.value.get(owner.name)?.storeHashes
+            const hashes = new Set(group ? previous : undefined).add(hashKey)
+            return {
+                owner,
+                hashKey,
+                previous: group ? undefined : previous,
+                query: { enabled: true, storeHashes: hashes },
+                timestamp: Date.now(),
+            }
+        }
         const _detachPrevious = (queryName: string, previous: Set<string>) => {
             for (const key of previous) {
                 const linked = pendingLinks.get(queryName) ?? storeQueries.value.get(queryName)?.storeHashes
@@ -130,15 +142,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
             }
         }
-        const _linkQuery = (
-            hashKey: string,
-            queryName: string,
-            group?: boolean,
-            next?: StoreRepositoryHash,
-        ) => {
-            const previous = pendingLinks.get(queryName) ?? storeQueries.value.get(queryName)?.storeHashes
-            const hashes = new Set(group ? previous : undefined).add(hashKey)
-            pendingLinks.set(queryName, hashes)
+        const _linkQuery = (link: ReturnType<typeof _prepareLink>, next?: StoreRepositoryHash) => {
+            const { owner, hashKey, previous, query, timestamp } = link
+            const queryName = owner.name
+            pendingLinks.set(queryName, query.storeHashes)
             try {
                 if (next) {
                     storeHashes.value.set(hashKey, next)
@@ -150,19 +157,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         return
                     }
                     existing.storeQueries.add(queryName)
-                    existing.timestamp = Date.now()
+                    existing.timestamp = timestamp
                 }
                 // A query watcher can run cleanUp synchronously when the new link appears.
-                if (previous && !group) {
+                if (previous) {
                     _detachPrevious(queryName, previous)
                 }
-                if (pendingLinks.get(queryName) === hashes) {
-                    storeQueries.value.set(queryName, { enabled: true, storeHashes: hashes })
+                if (pendingLinks.get(queryName) !== query.storeHashes) {
+                    return
                 }
             }
             finally {
                 pendingLinks.delete(queryName)
             }
+            owner.link = query
+            storeQueries.value.set(queryName, query)
         }
 
         const _currentHash = (hashKey: string) => toRaw(storeHashes.value.get(hashKey))
@@ -184,14 +193,13 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         }
 
         type HashUpdate = Partial<StoreRepositoryHash<TResponse>> & {
-            queryName?: string
-            group?: boolean
+            owner?: QueryOwner
         }
         const _prepareHash = (
             hashKey: string,
             current: StoreRepositoryHash | undefined,
             {
-                queryName,
+                owner,
                 data,
                 timestamp,
                 params,
@@ -210,8 +218,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 : current?.keys
             const subscribers = current?.storeQueries ?? new Set<string>()
             const storeHash: StoreRepositoryHash = {
-                storeQueries: queryName && !subscribers.has(queryName)
-                    ? new Set(subscribers).add(queryName)
+                storeQueries: owner && !subscribers.has(owner.name)
+                    ? new Set(subscribers).add(owner.name)
                     : subscribers,
                 timestamp: timestamp ?? Date.now(),
                 params: params ?? current?.params ?? {},
@@ -235,8 +243,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return
             }
             // Status watchers must see the rows and request handles in the same update.
-            if (update.queryName) {
-                _linkQuery(hashKey, update.queryName, update.group, hash)
+            if (update.owner) {
+                _linkQuery(_prepareLink(update.owner, hashKey), hash)
             }
             else {
                 storeHashes.value.set(hashKey, hash)
@@ -260,6 +268,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         type ReadResult = Pick<StoreRepositoryHash<TResponse>, 'status' | 'data' | 'metadata' | 'error'>
         type ReadSnapshot = ReadResult & Pick<StoreRepositoryHash, 'params' | 'timestamp' | 'directory'> & {
             hashKey: string
+            query?: StoreRepositoryQuery
         }
         const _cachedRows = (hash: StoreRepositoryHash | undefined) => {
             const data: TResponse[] = []
@@ -369,24 +378,23 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
-        const _disableQuery = (name: string) => {
-            const query = storeQueries.value.get(name)
-            if (query) {
-                storeQueries.value.set(name, {
-                    ...query,
-                    enabled: false,
-                })
+        const _disableQuery = ({ name, link }: QueryOwner) => {
+            if (link && toRaw(storeQueries.value.get(name)) === link) {
+                storeQueries.value.set(name, { ...link, enabled: false })
             }
         }
 
         const _cleanUpQueries = () => {
             storeQueries.value.forEach((item, name) => {
-                if (!item.enabled) {
-                    item.storeHashes.forEach((hash) => {
-                        storeHashes.value.get(hash)?.storeQueries.delete(name)
-                    })
+                if (item.enabled) {
+                    return
+                }
+                // A loading watcher can sweep the disabled link while its replacement
+                // already owns the same hash. Only detach subscriptions no longer used.
+                if (!pendingLinks.has(name)) {
                     storeQueries.value.delete(name)
                 }
+                _detachPrevious(name, item.storeHashes)
             })
         }
 
@@ -443,7 +451,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         const _queryByName = (name: string | Ref<string>, snapshot?: ReadSnapshot) =>
             computed(() => {
-                const linked = storeQueries.value.get(unref(name))
+                const linked = snapshot?.query ?? storeQueries.value.get(unref(name))
                 // An item watcher can unlink the read even before its status is published.
                 // A detached snapshot must not reattach the query or use its successor.
                 const query = snapshot && !linked?.storeHashes.has(snapshot.hashKey)
@@ -582,10 +590,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.read>[1]
             > = {},
         ) => {
-            const queryName = options?.name ?? getRandomValues().toString()
-            const storeQuery = getQueryByName(queryName)
+            const owner = { name: options.name ?? getRandomValues().toString() }
+            const storeQuery = getQueryByName(owner.name)
             const executeReturn = (aborted = false, snapshot?: ReadSnapshot) => {
-                const query = snapshot ? _queryByName(queryName, snapshot).value : storeQuery.value
+                const query = snapshot ? _queryByName(owner.name, snapshot).value : storeQuery.value
                 return {
                     query: query && { ...query, storeHashes: new Set(query.storeHashes) },
                     data: query?.data ?? [],
@@ -598,8 +606,22 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     aborted,
                 }
             }
+            // Cache hits and request construction failures have no pending completion.
+            // Capture the incoming group before publishing either side of the link.
+            const immediateSnapshot = (hashKey: string, hash: StoreRepositoryHash) => {
+                const link = _prepareLink(owner, hashKey, options.group)
+                const cached = hash.status === StoreRepositoryStatus.success
+                const result = executeReturn(false, {
+                    ...hash as StoreRepositoryHash<TResponse>,
+                    hashKey,
+                    query: link.query,
+                    timestamp: cached ? link.timestamp : hash.timestamp,
+                })
+                _linkQuery(link, cached ? undefined : hash)
+                return result
+            }
             const reset = () => {
-                resetQuery(queryName)
+                resetQuery(owner.name)
             }
             // the requests this query waits on, sent by it or joined: one
             // without `group`, which keeps every hash it reads
@@ -700,8 +722,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 ) {
                     const promise = storeHash.promise
                     if (!promise || !pending) {
-                        _linkQuery(hashKey, queryName, options?.group)
-                        return executeReturn()
+                        return immediateSnapshot(hashKey, storeHash)
                     }
                     // join the request in flight: with a lease of this query,
                     // the query that sent it can no longer abort it alone
@@ -716,25 +737,27 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         }
                         leases.add(own)
                     }
-                    _linkQuery(hashKey, queryName, options?.group)
+                    _linkQuery(_prepareLink(owner, hashKey, options.group))
                     return settledSnapshot(pending, own)
                 }
-                // create new request
-                const repositoryReadOptions
-                    = newRepositoryOptions ?? unref(repositoryOptions)
-                const request = _createRequest(hashKey, {
-                    queryName,
-                    params: newParams,
-                    directory: options?.directory,
-                    group: options?.group,
-                }, () => repository.read(newParams, {
-                    key: hashKey,
-                    ...repositoryReadOptions,
-                    // without a key, a new request instead of the aborted one
-                    ...(replacesAborted ? { key: false } : {}),
-                }))
-                if (!request) {
-                    return executeReturn()
+                const repositoryReadOptions = newRepositoryOptions ?? unref(repositoryOptions)
+                let request: ReturnType<typeof repository.read>
+                try {
+                    request = repository.read(newParams, {
+                        key: hashKey,
+                        ...repositoryReadOptions,
+                        // without a key, a new request instead of the aborted one
+                        ...(replacesAborted ? { key: false } : {}),
+                    })
+                }
+                catch (error) {
+                    return immediateSnapshot(hashKey, _prepareHash(hashKey, _currentHash(hashKey), {
+                        owner,
+                        params: newParams,
+                        directory: options.directory,
+                        status: StoreRepositoryStatus.error,
+                        error: error as Error,
+                    }))
                 }
                 const { responsePromise, abort } = request
                 // a repository may hand back a request in flight for the same
@@ -753,11 +776,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 leases.add(own)
                 if (responsePromise === inFlight && pending) {
-                    _linkQuery(hashKey, queryName, options?.group)
+                    _linkQuery(_prepareLink(owner, hashKey, options.group))
                     return settledSnapshot(pending, own)
                 }
                 const loading = _prepareHash(hashKey, _currentHash(hashKey), {
-                    queryName,
+                    owner,
                     params: newParams,
                     directory: options?.directory,
                     status: StoreRepositoryStatus.loading,
@@ -771,7 +794,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     done: _completeRead(hashKey, loading, responsePromise, listeners),
                 }
                 readCompletions.set(loading, completion)
-                _linkQuery(hashKey, queryName, options?.group, loading)
+                _linkQuery(_prepareLink(owner, hashKey, options.group), loading)
                 return settledSnapshot(completion, own)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteReadHandlers(
@@ -786,7 +809,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const cleanup = () => {
                 if (!options?.keepAlive) {
                     stop?.()
-                    _disableQuery(queryName)
+                    _disableQuery(owner)
                 }
             }
             // cleaned up when the owning effect scope (a component too) is disposed,
@@ -874,8 +897,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.create>[2]
             > = {},
         ) => {
-            const queryName = options?.name ?? getRandomValues().toString()
-            const storeQuery = getQueryByName(queryName)
+            const owner = { name: options.name ?? getRandomValues().toString() }
+            const storeQuery = getQueryByName(owner.name)
 
             const executeReturn = (aborted = false) => ({
                 query: storeQuery.value,
@@ -947,7 +970,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const repositorySubmitOptions
                     = newRepositoryOptions ?? unref(repositoryOptions)
                 const request = _createRequest(hashKey, {
-                    queryName,
+                    owner,
                     params: newParams,
                     action,
                 }, () => action === StoreRepositoryAction.update
@@ -969,7 +992,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 lease = own
 
                 _setHash(hashKey, {
-                    queryName,
+                    owner,
                     params: newParams,
                     status: StoreRepositoryStatus.loading,
                     action,
@@ -1044,7 +1067,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const cleanup = () => {
                 if (!options?.keepAlive) {
                     stop?.()
-                    _disableQuery(queryName)
+                    _disableQuery(owner)
                 }
             }
             // cleaned up when the owning effect scope (a component too) is disposed,
@@ -1144,8 +1167,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.remove>[1]
             > = {},
         ) => {
-            const queryName = name ?? getRandomValues().toString()
-            const storeQuery = getQueryByName(queryName)
+            const owner = { name: name ?? getRandomValues().toString() }
+            const storeQuery = getQueryByName(owner.name)
             const executeReturn = (aborted = false) => ({
                 query: storeQuery.value,
                 metadata: storeQuery.value?.metadata,
@@ -1179,7 +1202,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const repositoryRemoveOptions
                     = newRepositoryOptions ?? unref(repositoryOptions)
                 const request = _createRequest(hashKey, {
-                    queryName,
+                    owner,
                     params: newParams,
                     action: StoreRepositoryAction.remove,
                 }, () => repository.remove(
@@ -1193,7 +1216,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const own = new PendingRequest(abort).lease(hashKey)
                 lease = own
                 _setHash(hashKey, {
-                    queryName,
+                    owner,
                     params: newParams,
                     action: StoreRepositoryAction.remove,
                     status: StoreRepositoryStatus.loading,
@@ -1237,7 +1260,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // cleanup
             const cleanup = () => {
                 if (!keepAlive) {
-                    _disableQuery(queryName)
+                    _disableQuery(owner)
                 }
             }
             // cleaned up when the owning effect scope (a component too) is disposed,

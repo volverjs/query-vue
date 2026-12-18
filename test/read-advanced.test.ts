@@ -373,6 +373,100 @@ describe('read advanced', () => {
         expect(hashes.has(key)).toBe(false)
     })
 
+    it('keeps the cached group snapshot if a query watcher resets the new link', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, queries } = defineStoreRepository<Entity>(repository, 'reset-cache-hit')()
+        const options = { name: 'pages', group: true, keepAlive: true }
+        const first = read({ page: 1 }, options)
+        const cached = read({ page: 2 }, { keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        respond[1]({ ok: true, data: [{ id: 'second' }] })
+        await Promise.all([first, cached])
+        const stop = watch(() => queries.get('pages'), () => first.reset(), { flush: 'sync' })
+        const joined = read({ page: 2 }, options)
+        stop()
+        expect(respond).toHaveLength(2)
+        expect((await joined).data.map(row => row.id)).toEqual(['first', 'second'])
+        expect(first.data.value).toEqual([])
+        expect(cached.item.value?.id).toBe('second')
+    })
+
+    it('keeps a refresh when a loading watcher cleans up the disabled previous query', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes, queries, cleanUp } = defineStoreRepository<Entity>(repository, 'refresh-disabled')()
+        const params = { page: 1 }
+        const first = read(params, { name: 'q' })
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await first
+        expect(queries.get('q')?.enabled).toBe(false)
+        const [key] = hashes.keys()
+        const stop = watch(() => hashes.get(key), () => cleanUp(), { flush: 'sync' })
+        const refresh = read(params, { name: 'q', persistence: 0, keepAlive: true })
+        stop()
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await refresh).item?.id).toBe('fresh')
+        expect(refresh.item.value?.id).toBe('fresh')
+        expect(hashes.get(key)?.storeQueries.has('q')).toBe(true)
+        const other = read(params, { name: 'other' })
+        expect(respond).toHaveLength(2)
+        expect((await other).item?.id).toBe('fresh')
+    })
+
+    it.each(['submit', 'remove'])('ignores cleanup of a previous %s after a read reuses the name', async (action) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `release-${action}`)()
+        const options = { name: 'q' }
+        const previous = action === 'submit'
+            ? store.submit({ id: 'old' }, {}, options)
+            : store.remove({ id: 'old' }, options)
+        respond[0]({ ok: true, data: [{ id: 'old' }] })
+        await flushPromises()
+        const current = store.read({}, { ...options, keepAlive: true })
+        previous.cleanup()
+        store.cleanUp()
+        respond[1]({ ok: true, data: [{ id: 'new' }] })
+        await current
+        expect(current.item.value?.id).toBe('new')
+    })
+
+    it('does not let a disposed scope disable another action that joined under the same name', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, cleanUp } = defineStoreRepository<Entity>(repository, 'dispose-same-name')()
+        const scope = effectScope()
+        const first = scope.run(() => read({}, { name: 'q' }))!
+        const second = read({}, { name: 'q', keepAlive: true })
+        scope.stop()
+        cleanUp()
+        expect(respond).toHaveLength(1)
+        respond[0]({ ok: true, data: [{ id: 'shared' }] })
+        await Promise.all([first, second])
+        expect(second.item.value?.id).toBe('shared')
+    })
+
+    it.each(['success', 'error'])('keeps the same-name successor when the previous %s is awaited', async (outcome) => {
+        const { repository, respond, fail } = manualRepository<Entity>()
+        const { read, hashes, cleanUp } = defineStoreRepository<Entity>(repository, `release-previous-${outcome}`)()
+        const first = read({ page: 1 }, { name: 'q' })
+        const [key] = hashes.keys()
+        let next: typeof first | undefined
+        const stop = watch(() => hashes.get(key), () => {
+            stop()
+            next = read({ page: 2 }, { name: 'q', keepAlive: true })
+        }, { flush: 'sync' })
+        if (outcome === 'success') {
+            respond[0]({ ok: true, data: [{ id: 'first' }] })
+        }
+        else {
+            fail[0](new Error('First request failed'))
+        }
+        expect((await first).isSuccess).toBe(outcome === 'success')
+        cleanUp()
+        respond[1]({ ok: true, data: [{ id: 'next' }] })
+        expect((await next)?.item?.id).toBe('next')
+        expect(next?.query.value?.enabled).toBe(true)
+        expect(next?.item.value?.id).toBe('next')
+    })
+
     it.each([false, true])('keeps a query reset by a synchronous refresh watcher detached (shared: %s)', async (shared) => {
         const { repository, respond } = manualRepository<Entity>()
         const { read, hashes } = defineStoreRepository<Entity>(repository, `reset-refresh-${shared}`)()

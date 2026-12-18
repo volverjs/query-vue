@@ -1,6 +1,6 @@
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { createTestRepository } from './repository'
 import { fetchMock, setupStoreTest } from './utils'
@@ -132,6 +132,30 @@ describe('error handling', () => {
         expect(isError).toBe(true)
         expect(error?.message).toContain('id')
         expect(result.isError.value).toBe(true)
+        expect(fetchMock.mock.calls).toHaveLength(0)
+    })
+
+    it('preserves a request construction error when a synchronous watcher resets the retry', async () => {
+        const { read, hashes } = defineStoreRepository<Entity>(repositoryHttpRequiredId, 'reset-build-error')()
+        const first = read({ page: 1 }, { name: 'q', keepAlive: true })
+        expect((await first).isError).toBe(true)
+        const [key] = hashes.keys()
+        let failure: Error | undefined
+        const stop = watch(() => hashes.get(key), (entry) => {
+            if (entry?.error) {
+                failure = entry.error
+                first.reset()
+            }
+        }, { flush: 'sync' })
+        const retry = await first.execute(true)
+        stop()
+        expect(failure?.message).toContain('id')
+        expect(retry.isError).toBe(true)
+        expect(retry.error).toBe(failure)
+        expect(retry.aborted).toBe(false)
+        expect(retry.query?.params).toEqual({ page: 1 })
+        expect(first.isError.value).toBe(false)
+        expect(hashes.size).toBe(0)
         expect(fetchMock.mock.calls).toHaveLength(0)
     })
 
