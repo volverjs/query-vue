@@ -1,5 +1,5 @@
 import { flushPromises } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import ReadProvider from './components/ReadProvider.vue'
@@ -62,6 +62,33 @@ describe('read advanced', () => {
         expect(item.value?.id).toBe('1')
         key.value = '2'
         expect(item.value?.id).toBe('2')
+    })
+
+    it('keeps the later cache renewal made by a synchronous subscriber watcher', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, 'nested-renewal')()
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(95)
+        try {
+            const first = read({}, { keepAlive: true })
+            respond[0]({ ok: true, data: [{ id: 'cached' }] })
+            await first
+            const [entry] = hashes.values()
+            const stop = watch(() => entry.storeQueries.size, () => {
+                stop()
+                clock.mockReturnValue(105)
+                read({}, { name: 'nested', keepAlive: true })
+            }, { flush: 'sync' })
+            clock.mockReturnValue(100)
+            await read({}, { name: 'outer', keepAlive: true })
+            clock.mockReturnValue(112)
+            const hit = read({}, { persistence: 10 })
+            expect(respond).toHaveLength(1)
+            expect((await hit).item?.id).toBe('cached')
+            expect(entry.timestamp).toBe(112)
+        }
+        finally {
+            clock.mockRestore()
+        }
     })
 
     it('does not refetch a cached query within the persistence window', async () => {
@@ -389,6 +416,78 @@ describe('read advanced', () => {
         expect((await joined).data.map(row => row.id)).toEqual(['first', 'second'])
         expect(first.data.value).toEqual([])
         expect(cached.item.value?.id).toBe('second')
+    })
+
+    it('keeps a deferred read disabled if a loading watcher calls cleanup', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, queries, hashes, cleanUp } = defineStoreRepository<Entity>(repository, 'cleanup-pending')()
+        const action = read({}, { name: 'q', immediate: false })
+        const stop = watch(() => hashes.size, () => action.cleanup(), { flush: 'sync' })
+        const execution = action.execute()
+        stop()
+        expect(queries.get('q')?.enabled).toBe(false)
+        cleanUp()
+        respond[0]({ ok: true, data: [{ id: 'late' }] })
+        expect((await execution).item?.id).toBe('late')
+        expect(queries.has('q')).toBe(false)
+        expect(hashes.size).toBe(0)
+    })
+
+    it.each([false, true])('honors scope disposal during a refresh (keepAlive: %s)', async (keepAlive) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `dispose-refresh-${keepAlive}`)()
+        const scope = effectScope()
+        const action = scope.run(() => store.read({}, { name: 'q', keepAlive }))!
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await action
+        const [key] = store.hashes.keys()
+        const stop = watch(() => store.hashes.get(key), () => scope.stop(), { flush: 'sync' })
+        const refresh = action.execute(true)
+        stop()
+        expect(store.queries.get('q')?.enabled).toBe(keepAlive)
+        store.cleanUp()
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        expect((await refresh).item?.id).toBe('fresh')
+        expect(store.queries.has('q')).toBe(keepAlive)
+        expect(store.hashes.has(key)).toBe(keepAlive)
+        expect(store.items.has('fresh')).toBe(keepAlive)
+    })
+
+    it('honors scope disposal and an immediate sweep during initial publication', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'dispose-initial')()
+        const scope = effectScope()
+        const stop = watch(() => store.hashes.size, () => {
+            stop()
+            scope.stop()
+            store.cleanUp()
+        }, { flush: 'sync' })
+        const first = scope.run(() => store.read({}, { name: 'q' }))!
+        respond[0]({ ok: true, data: [{ id: 'late' }] })
+        expect((await first).item?.id).toBe('late')
+        expect(store.queries.has('q')).toBe(false)
+        expect(store.hashes.size).toBe(0)
+        expect(store.items.size).toBe(0)
+    })
+
+    it('does not release another owner publishing under the same name', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'dispose-during-replacement')()
+        const scope = effectScope()
+        const first = scope.run(() => store.read({}, { name: 'q' }))!
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await first
+        const [key] = store.hashes.keys()
+        const stop = watch(() => store.hashes.get(key), () => {
+            stop()
+            scope.stop()
+            store.cleanUp()
+        }, { flush: 'sync' })
+        const next = store.read({}, { name: 'q', persistence: 0, keepAlive: true })
+        respond[1]({ ok: true, data: [{ id: 'fresh' }] })
+        await next
+        expect(next.query.value?.enabled).toBe(true)
+        expect(next.item.value?.id).toBe('fresh')
     })
 
     it('keeps a refresh when a loading watcher cleans up the disabled previous query', async () => {

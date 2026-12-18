@@ -120,11 +120,13 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         }
 
         // Names can be reused. An action can release only the link it published.
-        type QueryOwner = { name: string, link?: StoreRepositoryQuery }
-        const pendingLinks = new Map<string, Set<string>>()
+        type QueryOwner = { name: string, link?: StoreRepositoryQuery, stop?: () => void }
+        const pendingLinks = new Map<string, { owner: QueryOwner, query: StoreRepositoryQuery }>()
+        const _linkedHashes = (name: string) =>
+            (pendingLinks.get(name)?.query ?? storeQueries.value.get(name))?.storeHashes
         const _prepareLink = (owner: QueryOwner, hashKey: string, group?: boolean) => {
             // A synchronous watcher can append a page before the first link is visible.
-            const previous = pendingLinks.get(owner.name) ?? storeQueries.value.get(owner.name)?.storeHashes
+            const previous = _linkedHashes(owner.name)
             const hashes = new Set(group ? previous : undefined).add(hashKey)
             return {
                 owner,
@@ -136,8 +138,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         }
         const _detachPrevious = (queryName: string, previous: Set<string>) => {
             for (const key of previous) {
-                const linked = pendingLinks.get(queryName) ?? storeQueries.value.get(queryName)?.storeHashes
-                if (!linked?.has(key)) {
+                if (!_linkedHashes(queryName)?.has(key)) {
                     storeHashes.value.get(key)?.storeQueries.delete(queryName)
                 }
             }
@@ -145,7 +146,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         const _linkQuery = (link: ReturnType<typeof _prepareLink>, next?: StoreRepositoryHash) => {
             const { owner, hashKey, previous, query, timestamp } = link
             const queryName = owner.name
-            pendingLinks.set(queryName, query.storeHashes)
+            pendingLinks.set(queryName, link)
             try {
                 if (next) {
                     storeHashes.value.set(hashKey, next)
@@ -157,13 +158,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         return
                     }
                     existing.storeQueries.add(queryName)
-                    existing.timestamp = timestamp
+                    // A synchronous subscriber may already have renewed this entry.
+                    existing.timestamp = Math.max(existing.timestamp, timestamp)
                 }
                 // A query watcher can run cleanUp synchronously when the new link appears.
                 if (previous) {
                     _detachPrevious(queryName, previous)
                 }
-                if (pendingLinks.get(queryName) !== query.storeHashes) {
+                if (pendingLinks.get(queryName) !== link) {
                     return
                 }
             }
@@ -378,13 +380,51 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
-        const _disableQuery = ({ name, link }: QueryOwner) => {
+        const _disableQuery = (owner: QueryOwner) => {
+            const { name, link } = owner
+            const pending = pendingLinks.get(name)
+            if (pending?.owner === owner) {
+                pending.query.enabled = false
+            }
             if (link && toRaw(storeQueries.value.get(name)) === link) {
                 storeQueries.value.set(name, { ...link, enabled: false })
             }
         }
 
+        const _createOwner = (name?: string, keepAlive?: boolean) => {
+            const owner: QueryOwner = { name: name ?? getRandomValues().toString() }
+            const cleanup = () => {
+                if (!keepAlive) {
+                    owner.stop?.()
+                    _disableQuery(owner)
+                }
+            }
+            // Even the first loading notification can dispose the creating scope.
+            const owned = tryOnScopeDispose(cleanup)
+            return { owner, cleanup, release: owned ? undefined : cleanup }
+        }
+
+        const _unlinkQuery = (name: string, mode: 'reset' | 'remove') => {
+            const query = storeQueries.value.get(name)
+            const previous = new Set(query?.storeHashes)
+            pendingLinks.get(name)?.query.storeHashes.forEach(key => previous.add(key))
+            // Clearing the link can itself trigger a new read under the same name.
+            pendingLinks.delete(name)
+            if (mode === 'reset') {
+                query?.storeHashes.clear()
+            }
+            else {
+                storeQueries.value.delete(name)
+            }
+            _detachPrevious(name, previous)
+        }
+
         const _cleanUpQueries = () => {
+            pendingLinks.forEach(({ query }, name) => {
+                if (!query.enabled) {
+                    _unlinkQuery(name, 'remove')
+                }
+            })
             storeQueries.value.forEach((item, name) => {
                 if (item.enabled) {
                     return
@@ -532,19 +572,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         const getQueryByName = (name: string | Ref<string>) => _queryByName(name)
 
         const resetQuery = (name: string) => {
-            const query = storeQueries.value.get(name)
-            const pending = pendingLinks.get(name)
-            if (!query && !pending) {
-                return
+            if (_linkedHashes(name)) {
+                _unlinkQuery(name, 'reset')
+                cleanUp()
             }
-            // A hash watcher can reset a query before its new link is committed.
-            // Invalidate that link before clearing the set can trigger another read.
-            const previous = new Set(query?.storeHashes)
-            pending?.forEach(key => previous.add(key))
-            pendingLinks.delete(name)
-            query?.storeHashes.clear()
-            _detachPrevious(name, previous)
-            cleanUp()
         }
 
         const _queryStatus = (storeQuery: ReturnType<typeof getQueryByName>) =>
@@ -590,7 +621,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.read>[1]
             > = {},
         ) => {
-            const owner = { name: options.name ?? getRandomValues().toString() }
+            const { owner, cleanup, release } = _createOwner(options.name, options.keepAlive)
             const storeQuery = getQueryByName(owner.name)
             const executeReturn = (aborted = false, snapshot?: ReadSnapshot) => {
                 const query = snapshot ? _queryByName(owner.name, snapshot).value : storeQuery.value
@@ -806,17 +837,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 						options?.autoExecuteDebounce ?? defaultDebounce,
                 },
             )
-            const cleanup = () => {
-                if (!options?.keepAlive) {
-                    stop?.()
-                    _disableQuery(owner)
-                }
-            }
-            // cleaned up when the owning effect scope (a component too) is disposed,
-            // or, with no owner, once an awaited execution settles
-            const owned = tryOnScopeDispose(() => {
-                cleanup()
-            })
+            owner.stop = stop
             return toAwaitable({
                 query: storeQuery,
                 status: _queryStatus(storeQuery),
@@ -833,7 +854,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 ignoreUpdates,
                 cleanup,
                 reset,
-            }, execution, executeReturn, owned ? undefined : cleanup)
+            }, execution, executeReturn, release)
         }
 
         const ReadProvider = markRaw(
@@ -897,7 +918,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.create>[2]
             > = {},
         ) => {
-            const owner = { name: options.name ?? getRandomValues().toString() }
+            const { owner, cleanup, release } = _createOwner(options.name, options.keepAlive)
             const storeQuery = getQueryByName(owner.name)
 
             const executeReturn = (aborted = false) => ({
@@ -1064,17 +1085,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 						options?.autoExecuteDebounce ?? defaultDebounce,
                 },
             )
-            const cleanup = () => {
-                if (!options?.keepAlive) {
-                    stop?.()
-                    _disableQuery(owner)
-                }
-            }
-            // cleaned up when the owning effect scope (a component too) is disposed,
-            // or, with no owner, once an awaited execution settles
-            const owned = tryOnScopeDispose(() => {
-                cleanup()
-            })
+            owner.stop = stop
             return toAwaitable({
                 query: storeQuery,
                 status: _queryStatus(storeQuery),
@@ -1090,7 +1101,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 stop,
                 ignoreUpdates,
                 cleanup,
-            }, execution, executeReturn, owned ? undefined : cleanup)
+            }, execution, executeReturn, release)
         }
 
         const SubmitProvider = markRaw(
@@ -1167,7 +1178,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 Parameters<typeof repository.remove>[1]
             > = {},
         ) => {
-            const owner = { name: name ?? getRandomValues().toString() }
+            const { owner, cleanup, release } = _createOwner(name, keepAlive)
             const storeQuery = getQueryByName(owner.name)
             const executeReturn = (aborted = false) => ({
                 query: storeQuery.value,
@@ -1257,17 +1268,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
             // execute immediately: awaiting the action settles on this execution
             const execution = immediate ? execute() : undefined
-            // cleanup
-            const cleanup = () => {
-                if (!keepAlive) {
-                    _disableQuery(owner)
-                }
-            }
-            // cleaned up when the owning effect scope (a component too) is disposed,
-            // or, with no owner, once an awaited execution settles
-            const owned = tryOnScopeDispose(() => {
-                cleanup()
-            })
             return toAwaitable({
                 query: storeQuery,
                 status: _queryStatus(storeQuery),
@@ -1278,7 +1278,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 error: computed(() => storeQuery.value?.errors?.[0]),
                 execute,
                 cleanup,
-            }, execution, executeReturn, owned ? undefined : cleanup)
+            }, execution, executeReturn, release)
         }
 
         const RemoveProvider = markRaw(
