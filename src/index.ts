@@ -38,6 +38,14 @@ import {
     toAwaitable,
 } from './utilities'
 
+function requestFailure(reason: unknown) {
+    const message = typeof reason === 'string' && reason ? reason : 'Repository request failed'
+    return {
+        status: StoreRepositoryStatus.error,
+        error: reason instanceof Error ? reason : new Error(message, { cause: reason }),
+    }
+}
+
 export function defineStoreRepository<TRequest, TResponse = TRequest>(repository: Repository<TRequest, TResponse> | RepositoryHttp<TRequest, TResponse>, name: string, options: StoreRepositoryOptions<TResponse> = {}) {
     const defaultPersistence = options.defaultPersistence ?? 60 * 60 * 1000
     const defaultDebounce = options.defaultDebounce ?? 0
@@ -387,10 +395,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }, fallback)
             }
             catch (error) {
-                settlement = _prepareResult(hashKey, owner, {
-                    status: StoreRepositoryStatus.error,
-                    error: error as Error,
-                }, fallback)
+                settlement = _prepareResult(hashKey, owner, requestFailure(error), fallback)
             }
             finally {
                 try {
@@ -750,8 +755,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     finishDraft?.()
                     const hash = _prepareHash(hashKey, _currentHash(hashKey), {
                         ...input,
-                        status: StoreRepositoryStatus.error,
-                        error: error as Error,
+                        ...requestFailure(error),
                     })
                     const result = { status: hash.status, error: hash.error, ..._cachedRows(hash) }
                     const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash.timestamp, true)
@@ -781,10 +785,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                     catch (error) {
                         finishDraft?.()
-                        settlement = _prepareResult(hashKey, loading, {
-                            status: StoreRepositoryStatus.error,
-                            error: error as Error,
-                        }, fallback)
+                        settlement = _prepareResult(hashKey, loading, requestFailure(error), fallback)
                     }
                     return _publishMutation(owner.name, hashKey, loading, settlement)
                 }
@@ -971,8 +972,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         owner,
                         params: newParams,
                         directory: options.directory,
-                        status: StoreRepositoryStatus.error,
-                        error: error as Error,
+                        ...requestFailure(error),
                     }))
                 }
                 const { responsePromise, abort } = request

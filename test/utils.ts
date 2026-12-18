@@ -28,7 +28,7 @@ type ManualResponse<T> = {
  */
 export function manualRepository<T>({ abortable = true } = {}) {
     const respond: ((response: ManualResponse<T>) => void)[] = []
-    const fail: ((error: Error) => void)[] = []
+    const fail: ((error: unknown) => void)[] = []
     const request = () => {
         let settle!: (response: ManualResponse<T>) => void
         const responsePromise = new Promise<ManualResponse<T>>((resolve, reject) => {
