@@ -58,11 +58,13 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await read({ id: 1 })
 ```
 
-- Never rejects: a failed request (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x,
+- A failed request (including a missing path parameter) resolves with `isError: true`.
+  A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x,
   network errors and invalid JSON surface as `isError: true`. With data 2.0.x the same failures
   can surface as `aborted: true`, so never treat `aborted` as a success.
+- Throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3,
+  a data 3 adapter throwing `null` can leave `error` undefined. Check `isError` before using
+  `error?.message` and provide a fallback message.
 - If separate requests for the same params overlap, only the latest updates the shared cache.
   The earlier request and its joiners still resolve with their own snapshot.
 - Settles on the call's own execution only. With `autoExecute`, the executions a params change

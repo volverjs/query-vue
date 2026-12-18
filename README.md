@@ -785,7 +785,8 @@ const {
 
 Awaiting follows these rules:
 
-- it never rejects: a failed request (including a missing path parameter) resolves with `isError: true` and its `error`. A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`, so do not treat `aborted` as a success;
+- a failed request resolves with `isError: true`. A cancelled request resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`. Check for success explicitly;
+- throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
 - when separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data;
 - an awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item;
 - if overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data;
