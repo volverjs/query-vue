@@ -1,9 +1,9 @@
-import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { effectScope, ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import SubmitProvider from './components/SubmitProvider.vue'
+import { createTestRepository } from './repository'
 import {
     fetchMock,
     foreignThenables,
@@ -14,11 +14,8 @@ import {
     setupStoreTest,
 } from './utils'
 
-const httpClient = new HttpClient({
-    prefixUrl: 'https://myapi.com/v1',
-})
 type Entity = { id?: string, name: string }
-const repositoryHttp = new RepositoryHttp<Entity>(httpClient, ':id?')
+const repositoryHttp = createTestRepository<Entity>()
 
 describe('submit advanced', () => {
     setupStoreTest()

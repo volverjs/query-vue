@@ -37,16 +37,21 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, aborted, query, metadata } = await remove({ id: 1 })
 ```
 
-- Never rejects: a failed DELETE (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`.
-- Settles on the call's own execution only; `await execute()` to wait for a later one.
+- In 2.1.3, `aborted` describes the execution. `isSuccess` and `isError` describe the
+  query's current state, which may belong to a later DELETE. An earlier failure can look
+  successful even with `aborted: false`. Use the flags only for isolated operations.
+- For different records, call `remove({ id })` separately without a shared `name`.
+  Serialize calls that share a name, an action handle or the same parameters. A repository
+  may not support cancellation, so starting a second DELETE need not stop the first.
+- Awaiting the action waits for its initial execution. Calling `execute()` starts another
+  DELETE. To wait for a manual deletion, await the promise returned by that call.
 - With `immediate: false` the call starts nothing, so awaiting resolves at once to the current
-  snapshot (`isSuccess: false` until an execution succeeds) and sends no request.
+  snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not delete twice.
-- With no owning effect scope (an event handler), awaiting also releases the query once it
-  settles, unless `keepAlive: true`.
+- Outside a scope with `keepAlive: false`, awaiting the action releases the query once if
+  an initial DELETE ran. Call `cleanup()` after the last manual `execute()`, even if you
+  awaited the initial action. With `keepAlive: true`, `cleanup()` does nothing.
 - On 2.0.x the object is not awaitable: `await remove(...)` returns it before the DELETE ends and
   `isSuccess` is a `ComputedRef`, always truthy, so the success branch runs even on failure. There,
   use `remove(undefined, { immediate: false })` and `await execute({ id })`.
@@ -93,21 +98,32 @@ const { remove } = useUsersStore()
 
 async function deleteUser(id: number) {
   // outside setup(): awaiting releases the query once the DELETE settles
-  const { isSuccess, error } = await remove({ id })
-  if (isSuccess) { notifySuccess(); reload() }
-  else { notifyError(error) }
+  const { aborted, isSuccess, isError, error } = await remove({ id })
+  if (aborted) return
+  if (isError) notifyError(error ?? new Error('Could not delete the user'))
+  else if (isSuccess) { notifySuccess(); reload() }
 }
 ```
 
-### Delete a different record later
+### Delete records in sequence
 
-Or create the action once in `setup()` and await `execute()` for each record:
+Keep the action local to a batch. Await each `execute()` before starting the next one,
+and do not start a second batch for the same records until the first finishes.
 
 ```ts
-const { execute } = remove(undefined, { immediate: false })
-async function deleteUser(id: number) {
-  const { isSuccess } = await execute({ id })
-  if (isSuccess) reload()
+const { remove } = useUsersStore()
+async function deleteUsers(ids: number[]) {
+  const { execute, cleanup } = remove(undefined, { immediate: false })
+  const confirmed: number[] = []
+  try {
+    for (const id of ids) {
+      const { aborted, isSuccess, isError } = await execute({ id })
+      if (!aborted && isSuccess && !isError) confirmed.push(id)
+    }
+    return confirmed
+  } finally {
+    cleanup()
+  }
 }
 ```
 

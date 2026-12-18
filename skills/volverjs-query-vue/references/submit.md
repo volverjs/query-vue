@@ -49,25 +49,53 @@ execute(newData, params, { signal })   // + per-call repositoryOptions
 
 ### Awaiting (since 2.1.0)
 
-The returned object is awaitable. `await submit(...)` waits for the POST/PUT the call started and
-resolves to the plain snapshot `execute()` resolves to: booleans and values, not refs.
+`await submit(...)` waits for the POST or PUT and returns a snapshot of the query. In 2.1.3,
+if submissions overlap, the flags and `item` can come from another submission. Use separate
+unnamed actions for different records. Serialize calls that share a name, an action handle
+or the same action and parameters. Two creates with different payloads can share a cache entry.
+
+Only navigate from an isolated submission. For example, prevent another save while this one
+is pending:
 
 ```ts
-const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await submit({ username: 'ada' })
-if (isSuccess) router.push(`/users/${item?.id}`)
+const { submit } = useUsersStore()
+let saving = false
+async function saveUser(username: string) {
+  if (saving) return
+  saving = true
+  try {
+    const { aborted, isSuccess, isError, item } = await submit({ username })
+    if (!aborted && isSuccess && !isError && item?.id != null) {
+      await router.push(`/users/${item.id}`)
+    }
+  } finally {
+    saving = false
+  }
+}
 ```
 
-- Never rejects: a failed request (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`.
-- Settles on the call's own execution only. With `autoExecute`, later re-submits don't change the
-  result; `await execute()` to wait for one of them.
+- Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
+  execution, while the status flags describe the query. Use `error` for details when available.
+- Awaiting the action waits only for its initial execution. Calling `execute()` submits again:
+  `await execute()` can send a second POST or PUT and create a duplicate record. It does not
+  join a pending `autoExecute` submission. For a manual submission, call `execute()` once
+  and keep the returned promise if you need to await it again.
+- To observe later automatic submissions through `isLoading`, `isSuccess` and `isError`
+  after `await`, create `submit()` in component `setup()` or another active effect scope.
+  Outside a scope, awaiting the initial execution normally stops the watchers when it
+  settles, so later payload edits no longer trigger submissions.
+- To keep automatic submissions outside a scope, use `keepAlive: true`. With this option
+  `cleanup()` does nothing. Call `stop()` to prevent future edits from scheduling submissions
+  without disabling the query. In 2.1.3 neither method cancels an in-flight request or a
+  pending debounce callback. A scheduled POST or PUT can still run after cleanup.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not submit twice.
-- With no owning effect scope (an event handler), awaiting also releases the query once it
-  settles, unless `keepAlive: true`.
+- Outside a scope with `keepAlive: false`, awaiting the action releases the query only once,
+  after the initial execution. If there was no initial execution or you did not await the
+  action, call `cleanup()` when done. A later manual `execute()` can re-enable the query:
+  call `cleanup()` again after the last run, even if you awaited the initial action.
 - On 2.0.x the object is not awaitable: `await submit(...)` returns it at once and `isSuccess` is
   a `ComputedRef`, always truthy. There, use `immediate: false` and `await execute()`.
 

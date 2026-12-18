@@ -58,21 +58,37 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await read({ id: 1 })
 ```
 
-- Never rejects: a failed request (also one that cannot be built, e.g. a missing path param)
-  resolves with `isError: true` and `error`; an aborted one (replaced by an `execute()` with other
-  params) resolves with `aborted: true`. With `RepositoryHttp` from `@volverjs/data` 2.0.x, a read
-  failing without an HTTP response (network error, invalid JSON) is reported as `aborted`, so
-  never treat `aborted` as a success.
-- Settles on the call's own execution only. With `autoExecute`, the executions a params change
-  starts later don't change the result; `await execute()` to wait for one of them.
+- In 2.1.3, use `!aborted && isSuccess && !isError` only for an isolated, ungrouped read.
+  The flags and data can reflect a different execution when calls overlap, even with
+  `aborted: false`. Use separate unnamed actions for distinct parameters. Serialize reads
+  that share a name, handle or cache entry if you need individual outcomes.
+- A cancelled reader can see `isSuccess: true` from a cached successor. With `group: true`,
+  a successful page and a failed page can set both `isSuccess` and `isError`.
+- With `RepositoryHttp` from `@volverjs/data` 3.x, network errors and invalid JSON surface
+  as `isError: true`. With data 2.0.x the same failures can surface as `aborted: true`.
+- Throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3,
+  a data 3 adapter throwing `null` can leave `error` undefined. Check `isError` before using
+  `error?.message` and provide a fallback message.
+- Awaiting the action waits for its initial execution, not subsequent `autoExecute` runs.
+  To keep observing automatic reads after `await`, create `read()` in component `setup()`
+  or another active effect scope. Outside a scope, awaiting the initial execution normally
+  stops the watchers when it settles, so later parameter edits do not trigger reads.
+- To keep automatic reads outside a scope, use `keepAlive: true`. With this option `cleanup()`
+  does nothing. Call `stop()` to prevent later edits from scheduling reads without disabling
+  the query. In 2.1.3 neither method cancels an already scheduled debounce callback or an
+  in-flight request.
+- Calling `execute()` starts a manual read, which may use the cache, join a pending request
+  or fetch again.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not fetch twice.
 - The snapshot does not update. Keep the returned object to use both:
-  `const users = read(); const { isSuccess } = await users` and bind `users.data` in the template.
-- With no owning effect scope (an event handler), awaiting also releases the query once it
-  settles, unless `keepAlive: true`.
+  `const users = read(); const { aborted, isSuccess, isError } = await users` and bind `users.data` in the template.
+- Outside a scope with `keepAlive: false`, awaiting the action releases the query only once,
+  after the initial execution. If there was no initial execution or you did not await the
+  action, call `cleanup()` when done. A later manual `execute()` can re-enable the query:
+  call `cleanup()` again after the last run, even if you awaited the initial action.
 - On 2.0.x the object is not awaitable: `await read()` returns it at once and `isSuccess` is a
   `ComputedRef`, always truthy. There, use `immediate: false` and `await execute()`.
 

@@ -1,15 +1,11 @@
 <script lang="ts" setup>
-import { HttpClient } from '@volverjs/data/http-client'
-import { RepositoryHttp } from '@volverjs/data/repository-http'
 import { ref } from 'vue'
 import { defineStoreRepository } from '../../src'
+import { createTestRepository } from '../repository'
 
 type Entity = { id: string }
 
-const httpClient = new HttpClient({
-    prefixUrl: 'https://myapi.com/v1',
-})
-const repositoryHttp = new RepositoryHttp<Entity>(httpClient, ':id?')
+const repositoryHttp = createTestRepository<Entity>()
 const useStoreRepository = defineStoreRepository(
     repositoryHttp,
     'read-provider',
