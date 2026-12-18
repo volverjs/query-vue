@@ -233,7 +233,7 @@ parameters.value = {
 // `read()` will be re-executed
 ```
 
-`autoExecute` can be stopped with `stop()` function:
+Use `stop()` to stop watching for further parameter changes. In 2.1.3 this does not cancel a pending debounce timer or an in-flight request:
 
 ```ts
 const parameters = ref({
@@ -246,7 +246,7 @@ const { data, stop } = read(parameters, {
 // ...
 
 stop()
-// `read()` will not be re-executed
+// Later parameter changes no longer schedule reads.
 ```
 
 A reactive parameters update can be ignored with `ignoreUpdates` function:
@@ -849,8 +849,11 @@ The template refs of the provider components are not awaitable. If you expose th
 ### Action lifetime
 
 - **Inside an active Vue effect scope**, Vue stops the scope's watchers on disposal, for example when a component unmounts. By default the action also disables its query for the next store cleanup.
-- **Outside a scope**, awaiting an action that started an initial execution runs `cleanup()` when that execution settles. By default this disables the query and stops the `read()` or `submit()` watchers. Later edits no longer trigger requests. If no initial execution started or you did not await the action itself, call `cleanup()` when done. Awaiting a manual `execute()` promise alone does not release the query.
-- **With `keepAlive: true`**, the action's `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle when you no longer want automatic runs. This stops the watchers without disabling the retained query.
+- **Outside a scope**, awaiting the action itself runs `cleanup()` once for its initial execution, if one started. By default this disables the query and stops its watchers. If you skip that initial execution or do not await the action, call `cleanup()` yourself when done.
+- **Manual reuse:** a later `execute()` can enable the query again. Awaiting its promise or awaiting the original action again does not repeat the automatic release. For an unscoped action with `keepAlive: false`, call `cleanup()` after the last manual execution, even if you awaited the initial action.
+- **With `keepAlive: true`**, `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle to stop watching future changes without disabling the retained query.
+
+In 2.1.3, stopping watchers prevents new edits from scheduling work. Neither `stop()` nor `cleanup()` cancels an in-flight request or a callback already scheduled by `autoExecuteDebounce`. That callback can still send a request and re-enable the query. If a delayed write would be unsafe, use explicit submission instead of automatic submission.
 
 ## Components
 

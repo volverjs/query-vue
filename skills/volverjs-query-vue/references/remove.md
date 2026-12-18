@@ -49,8 +49,9 @@ const { isSuccess, isError, error, errors, aborted, query, metadata } = await re
   snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not delete twice.
-- With no owning effect scope (an event handler), awaiting also releases the query once it
-  settles, unless `keepAlive: true`.
+- Outside a scope with `keepAlive: false`, awaiting the action releases the query once if
+  an initial DELETE ran. Call `cleanup()` after the last manual `execute()`, even if you
+  awaited the initial action. With `keepAlive: true`, `cleanup()` does nothing.
 - On 2.0.x the object is not awaitable: `await remove(...)` returns it before the DELETE ends and
   `isSuccess` is a `ComputedRef`, always truthy, so the success branch runs even on failure. There,
   use `remove(undefined, { immediate: false })` and `await execute({ id })`.
