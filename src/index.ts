@@ -703,14 +703,15 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 return
             }
+            if (_currentHash(hashKey) === loading) {
+                return
+            }
             // A displaced or swept mutation can still update a row held by a live read.
             // Never recreate an orphan hash or overwrite a later successful operation.
-            if (_currentHash(hashKey) !== loading) {
-                for (const item of result.data ?? []) {
-                    const key = _getKeyValue(item)
-                    if (storeItems.value.has(key) && itemOrder.claim(loading, key)) {
-                        storeItems.value.set(key, item)
-                    }
+            for (const item of result.data ?? []) {
+                const key = _getKeyValue(item)
+                if (storeItems.value.has(key) && itemOrder.claim(loading, key)) {
+                    storeItems.value.set(key, item)
                 }
             }
         }
