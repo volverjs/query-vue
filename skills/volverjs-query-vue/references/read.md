@@ -73,19 +73,22 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   To keep observing automatic reads after `await`, create `read()` in component `setup()`
   or another active effect scope. Outside a scope, awaiting the initial execution normally
   stops the watchers when it settles, so later parameter edits do not trigger reads.
-- To keep automatic reads outside a scope, use `keepAlive: true` and call `stop()` when
-  done. With this option `cleanup()` does nothing and `stop()` retains the query.
-  Calling `execute()` starts a manual read, which may use the cache, join a pending
-  request or fetch again.
+- To keep automatic reads outside a scope, use `keepAlive: true`. With this option `cleanup()`
+  does nothing. Call `stop()` to prevent later edits from scheduling reads without disabling
+  the query. In 2.1.3 neither method cancels an already scheduled debounce callback or an
+  in-flight request.
+- Calling `execute()` starts a manual read, which may use the cache, join a pending request
+  or fetch again.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
   from an async function do not fetch twice.
 - The snapshot does not update. Keep the returned object to use both:
   `const users = read(); const { aborted, isSuccess, isError } = await users` and bind `users.data` in the template.
-- If you create an action outside a scope with the default `keepAlive: false`, call
-  `cleanup()` when done unless you awaited the action and it started an initial execution.
-  Awaiting a manual `execute()` promise alone does not release the query.
+- Outside a scope with `keepAlive: false`, awaiting the action releases the query only once,
+  after the initial execution. If there was no initial execution or you did not await the
+  action, call `cleanup()` when done. A later manual `execute()` can re-enable the query:
+  call `cleanup()` again after the last run, even if you awaited the initial action.
 - On 2.0.x the object is not awaitable: `await read()` returns it at once and `isSuccess` is a
   `ComputedRef`, always truthy. There, use `immediate: false` and `await execute()`.
 

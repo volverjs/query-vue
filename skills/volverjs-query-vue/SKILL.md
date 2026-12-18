@@ -182,13 +182,15 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   always an array (empty when there's nothing), so `data.length === 0` is "empty", not "not loaded".
 - **Error handling.** `RepositoryHttp` (via `ky`) rejects on non-2xx; the action catches it and
   sets `isError`/`error`/`errors`. Render from those refs.
-- **Cleanup & `keepAlive`.** Create actions in an active effect scope to keep their watchers
-  running after `await` until scope disposal. Outside a scope, awaiting an action that started
-  an initial execution runs `cleanup()` when it settles. By default this disables the query
-  and stops automatic runs. Otherwise call `cleanup()` yourself when done.
-  With `keepAlive: true`, `cleanup()` does nothing. Call `stop()` on an unscoped `read()` or
-  `submit()` to stop its watchers without disabling the retained query. Disable the store's
-  idle cleanup with `cleanUpEvery: 0` (or `false`).
+- **Cleanup & `keepAlive`.** Create actions in an active effect scope to keep watching after
+  `await` until scope disposal. Outside a scope, awaiting the action releases its initial
+  execution only once. With the default `keepAlive: false`, call `cleanup()` yourself if
+  there was no initial execution, you did not await the action, or you reused `execute()`
+  after release. Clean up after the last manual run.
+  With `keepAlive: true`, `cleanup()` does nothing. Use `stop()` on `read()` or `submit()`
+  to stop watching future changes without disabling the query. In 2.1.3 neither method
+  cancels a pending debounce callback or an in-flight request. Disable the store's idle
+  cleanup with `cleanUpEvery: 0` (or `false`).
 - **`autoExecute` is debounced.** It re-runs on reactive `params`/`payload` changes;
   `defaultDebounce` (store) or `autoExecuteDebounce` (per call) controls the delay (default `0`).
 - **One store per resource, created once.** Reusing the same store `name` across modules returns
