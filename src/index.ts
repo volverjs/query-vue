@@ -122,21 +122,28 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         // A synchronous hash watcher can start another read before the query is
         // linked. Its group must include the pending page, or replace it when ungrouped.
         const pendingLinks = new Map<string, Set<string>>()
-        const _publishHash = (
+        const _linkQuery = (
             hashKey: string,
-            hash: StoreRepositoryHash,
-            queryName?: string,
+            queryName: string,
             group?: boolean,
+            next?: StoreRepositoryHash,
         ) => {
-            if (!queryName) {
-                storeHashes.value.set(hashKey, hash)
-                return
-            }
             const previous = pendingLinks.get(queryName) ?? storeQueries.value.get(queryName)?.storeHashes
             const hashes = new Set(group ? previous : undefined).add(hashKey)
             pendingLinks.set(queryName, hashes)
             try {
-                storeHashes.value.set(hashKey, hash)
+                if (next) {
+                    storeHashes.value.set(hashKey, next)
+                }
+                else {
+                    // Joining must not retrigger a synchronous watcher of the entry's identity.
+                    const existing = storeHashes.value.get(hashKey)
+                    if (!existing) {
+                        return
+                    }
+                    existing.storeQueries.add(queryName)
+                    existing.timestamp = Date.now()
+                }
                 if (pendingLinks.get(queryName) === hashes) {
                     storeQueries.value.set(queryName, { enabled: true, storeHashes: hashes })
                 }
@@ -218,7 +225,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 promise,
             }
             // Status watchers must see the rows and request handles in the same update.
-            _publishHash(hashKey, storeHash, queryName, group)
+            if (queryName) {
+                _linkQuery(hashKey, queryName, group, storeHash)
+            }
+            else {
+                storeHashes.value.set(hashKey, storeHash)
+            }
             return storeHash
         }
 
@@ -638,10 +650,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 ) {
                     const promise = storeHash.promise
                     if (!promise || !pending) {
-                        _setHash(hashKey, {
-                            queryName,
-                            group: options?.group,
-                        })
+                        _linkQuery(hashKey, queryName, options?.group)
                         return executeReturn()
                     }
                     // join the request in flight: with a lease of this query,
@@ -657,15 +666,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         }
                         leases.add(own)
                     }
-                    // join the hash before awaiting, so the query shows the
-                    // request as loading; `_setHash` clears what is missing,
-                    // keep the request in flight
-                    _setHash(hashKey, {
-                        queryName,
-                        group: options?.group,
-                        abort: storeHash.abort,
-                        promise,
-                    })
+                    _linkQuery(hashKey, queryName, options?.group)
                     return settledSnapshot(hashKey, pending, own)
                 }
                 // create new request
@@ -701,6 +702,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     releaseLeases()
                 }
                 leases.add(own)
+                if (responsePromise === inFlight && pending) {
+                    _linkQuery(hashKey, queryName, options?.group)
+                    return settledSnapshot(hashKey, pending, own)
+                }
                 // A synchronous watcher can join during _setHash, before the owner
                 // starts awaiting. Both must wait for validation and cache publication.
                 let completions = readCompletions.get(responsePromise)
@@ -708,12 +713,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     completions = new Map()
                     readCompletions.set(responsePromise, completions)
                 }
-                let completion = responsePromise === inFlight ? pending : undefined
-                if (!completion) {
-                    const listeners = new Set<ReadListener>()
-                    completion = { listeners, done: _completeRead(hashKey, responsePromise, listeners, options?.directory) }
-                    completions.set(hashKey, completion)
-                }
+                const listeners = new Set<ReadListener>()
+                const completion = { listeners, done: _completeRead(hashKey, responsePromise, listeners, options?.directory) }
+                completions.set(hashKey, completion)
                 _setHash(hashKey, {
                     queryName,
                     params: newParams,

@@ -381,17 +381,19 @@ describe('read advanced', () => {
         respond[0]({ ok: true, data: [{ id: '1' }] })
         await first
         const cached = read({ page: 2 })
-        respond[1]({ ok: true, data: [{ id: '2' }] })
+        respond[1]({ ok: true, data: [{ id: 'cached' }] })
         await cached
         const [, key] = hashes.keys()
         let third: typeof first | undefined
         const stop = watch(() => hashes.get(key), () => {
             third = read({ page: 3 }, options)
         }, { flush: 'sync' })
-        const second = read({ page: 2 }, options)
+        const second = read({ page: 2 }, { ...options, persistence: 0 })
         stop()
+        expect(respond).toHaveLength(4)
+        respond[2]({ ok: true, data: [{ id: '2' }] })
         await second
-        respond[2]({ ok: true, data: [{ id: '3' }] })
+        respond[3]({ ok: true, data: [{ id: '3' }] })
         expect((await third)?.data.map(row => row.id)).toEqual(['1', '2', '3'])
         expect(first.data.value.map(row => row.id)).toEqual(['1', '2', '3'])
     })
@@ -538,9 +540,15 @@ describe('read advanced', () => {
         await cached
         const [key] = hashes.keys()
         let joined: typeof cached | undefined
-        const stop = watch(() => hashes.get(key), () => {
-            stop()
-            joined = read(params)
+        let loadingEntries = 0
+        const stop = watch(() => hashes.get(key), (entry) => {
+            if (entry?.promise) {
+                loadingEntries++
+                // Bound re-entry so a regression fails the assertion instead of overflowing the stack.
+                if (loadingEntries === 1) {
+                    joined = read(params)
+                }
+            }
         }, { flush: 'sync' })
         const owner = read(params, { persistence: 0 })
         expect(respond).toHaveLength(2)
@@ -551,10 +559,33 @@ describe('read advanced', () => {
             fail[1](new Error('Refresh failed'))
         }
         const [sent, received] = await Promise.all([owner, joined])
+        stop()
+        expect(loadingEntries).toBe(1)
         expect(received?.isSuccess).toBe(outcome === 'success')
         expect(received?.isError).toBe(outcome === 'error')
         expect(received?.error).toBe(sent.error)
         expect(received?.data).toEqual(sent.data)
+    })
+
+    it('keeps the hash identity when the repository returns the same request or the store serves a cache hit', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const shared = repository.read()
+        repository.read = () => shared
+        const { read, hashes, cleanUp } = defineStoreRepository<Entity>(repository, 'read-subscriber-identity')()
+        const params = { page: 1 }
+        const owner = read(params)
+        const [key] = hashes.keys()
+        const loading = hashes.get(key)
+        const joined = read(params, { persistence: 0 })
+        expect(hashes.get(key)).toBe(loading)
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await Promise.all([owner, joined])
+
+        const settled = hashes.get(key)
+        const cached = read(params, { keepAlive: true })
+        expect(hashes.get(key)).toBe(settled)
+        cleanUp()
+        expect(cached.item.value?.id).toBe('1')
     })
 
     it('keeps the settled row if another hash updates the same item before callers resume', async () => {
