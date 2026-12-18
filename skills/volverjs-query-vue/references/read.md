@@ -58,8 +58,11 @@ resolves to the plain snapshot `execute()` resolves to: booleans and values, not
 const { isSuccess, isError, error, errors, data, item, metadata, query, aborted } = await read({ id: 1 })
 ```
 
-- Check `!aborted && isSuccess` and handle `isError` before using the data. A cancelled
-  execution can still see `isSuccess: true` from a cached successor. With `group: true`,
+- In 2.1.3, use `!aborted && isSuccess && !isError` only for an isolated, ungrouped read.
+  The flags and data can reflect a different execution when calls overlap, even with
+  `aborted: false`. Use separate unnamed actions for distinct parameters. Serialize reads
+  that share a name, handle or cache entry if you need individual outcomes.
+- A cancelled reader can see `isSuccess: true` from a cached successor. With `group: true`,
   a successful page and a failed page can set both `isSuccess` and `isError`.
 - With `RepositoryHttp` from `@volverjs/data` 3.x, network errors and invalid JSON surface
   as `isError: true`. With data 2.0.x the same failures can surface as `aborted: true`.
