@@ -35,13 +35,13 @@ For development, use Node.js 26 LTS (`nvm use`) and pnpm 12.
 
 ```bash
 # pnpm (Node.js 22+)
-pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
+pnpm add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
 
 # yarn (Node.js 22+)
-yarn add @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
+yarn add @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
 
 # npm (Node.js 22+)
-npm install @volverjs/query-vue @volverjs/data@3 @vueuse/core pinia vue
+npm install @volverjs/query-vue @volverjs/data@3 @vueuse/core@15 pinia@4 vue@3
 
 # npm (Node.js 19 to 21)
 npm install @volverjs/query-vue @volverjs/data@2 @vueuse/core@^14.3.0 pinia@4 vue@3
