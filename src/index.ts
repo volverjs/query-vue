@@ -525,13 +525,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         const resetQuery = (name: string) => {
             const query = storeQueries.value.get(name)
-            if (query) {
-                query.storeHashes.forEach((hash) => {
-                    storeHashes.value.get(hash)?.storeQueries.delete(name)
-                })
-                query.storeHashes.clear()
-                cleanUp()
+            const pending = pendingLinks.get(name)
+            if (!query && !pending) {
+                return
             }
+            // A hash watcher can reset a query before its new link is committed.
+            // Invalidate that link before clearing the set can trigger another read.
+            const previous = new Set(query?.storeHashes)
+            pending?.forEach(key => previous.add(key))
+            pendingLinks.delete(name)
+            query?.storeHashes.clear()
+            _detachPrevious(name, previous)
+            cleanUp()
         }
 
         const _queryStatus = (storeQuery: ReturnType<typeof getQueryByName>) =>

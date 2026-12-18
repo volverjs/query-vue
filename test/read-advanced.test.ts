@@ -373,6 +373,59 @@ describe('read advanced', () => {
         expect(hashes.has(key)).toBe(false)
     })
 
+    it.each([false, true])('keeps a query reset by a synchronous refresh watcher detached (shared: %s)', async (shared) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `reset-refresh-${shared}`)()
+        const params = { page: 1 }
+        const first = read(params, { name: 'first', keepAlive: true })
+        respond[0]({ ok: true, data: [{ id: 'initial' }] })
+        await first
+        const other = { name: 'other', keepAlive: true }
+        if (shared) {
+            await read(params, other)
+        }
+        const [key] = hashes.keys()
+        const stop = watch(() => hashes.get(key), (entry) => {
+            if (entry?.promise) {
+                first.reset()
+            }
+        }, { flush: 'sync' })
+        const refresh = first.execute(true)
+        stop()
+        respond[1]({ ok: true, data: [{ id: 'refreshed' }] })
+        expect((await refresh).item?.id).toBe('refreshed')
+        expect(hashes.has(key)).toBe(shared)
+
+        const later = read(params, other)
+        if (!shared) {
+            respond[2]({ ok: true, data: [{ id: 'later' }] })
+        }
+        expect((await later).item?.id).toBe(shared ? 'refreshed' : 'later')
+        expect(first.data.value).toEqual([])
+        expect(first.query.value?.storeHashes.size).toBe(0)
+        expect(hashes.get(key)?.storeQueries.has('first')).toBe(false)
+    })
+
+    it.each([false, true])('clears both existing and pending pages on a synchronous reset (group: %s)', async (group) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const { read, hashes } = defineStoreRepository<Entity>(repository, `reset-page-${group}`)()
+        const first = read({ page: 1 }, { name: 'pages', keepAlive: true, group })
+        respond[0]({ ok: true, data: [{ id: 'first' }] })
+        await first
+        const stop = watch(() => hashes.size, (size) => {
+            if (size === 2) {
+                first.reset()
+            }
+        }, { flush: 'sync' })
+        const second = first.execute({ page: 2 })
+        stop()
+        respond[1]({ ok: true, data: [{ id: 'second' }] })
+        expect((await second).item?.id).toBe('second')
+        expect(hashes.size).toBe(0)
+        expect(first.query.value?.storeHashes.size).toBe(0)
+        expect(first.data.value).toEqual([])
+    })
+
     it.each([false, true])('detaches an old hash before synchronous cleanup (shared: %s)', async (shared) => {
         const { repository, respond } = manualRepository<Entity>()
         const { read, queries, hashes, cleanUp } = defineStoreRepository<Entity>(repository, `sync-unlink-${shared}`)()
