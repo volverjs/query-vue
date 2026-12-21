@@ -9,9 +9,9 @@ const result = submit(payload, params, options)
 
 - `payload`: the item, an array of items, or a **`Ref`** to either. A ref enables `autoExecute`
   and two-way sync.
-- `params`: params map (or ref). Merged with the store's `defaultParameters`. If the payload
-  carries a key and the params don't already include it, the key is added to params automatically
-  (so the URL targets the right record on update).
+- `params`: params map (or ref). In 2.2.0 a valid explicit request key (including `0`)
+  takes precedence over the payload key. A payload or recovered key takes precedence
+  over `defaultParameters`, so a default ID cannot redirect an update.
 
 ## Create vs. update
 
@@ -117,6 +117,8 @@ call's returned data. Replace the ref's value to start a new record.
 An autosave captures the eligible edit and its destination before the debounce delay.
 Switching to an ineligible record through `ignoreUpdates()` does not cancel or redirect
 that edit. A normal change that closes the gate, or `stop()`, cancels queued work.
+If the original object changes in place before a queued create starts, only the generated
+ID is applied to it. Replacing the object starts another draft, even if its fields match.
 On one action, a queued edit to the same draft waits for a pending create. If the create
 fails or is aborted, check the server before retrying: there is no automatic retry.
 
@@ -126,6 +128,10 @@ a per-request option such as a timeout can prevent automatic reuse. Keep these o
 stable, and use a separate draft for a different destination. When a manual call would
 infer an ID from another destination, it returns an error without sending a request.
 A separate payload with an explicit ID is the caller's responsibility.
+
+Binary views are compared by type and visible bytes, maps and sets by entries in
+iteration order. Prefer plain data for the destination. Copies of opaque values such
+as blobs or custom class instances cannot always be matched safely.
 
 Use `onAutosaveSkipped(reason, data, params)` to retain an unsent edit. `target-mismatch`
 means the destination differs; `missing-key` means there is no safe way to apply the

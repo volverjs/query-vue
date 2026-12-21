@@ -1091,8 +1091,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // Manual and debounced executions need not run in the editor's scope.
             const editor = getCurrentScope()
             type RequestOptions = Parameters<typeof repository.create>[2]
-            const destination = (target = unref(params) as ParamMap, requestOptions = unref(repositoryOptions)) =>
-                ({ params: { ...defaultParameters, ...target }, requestOptions })
+            const destination = (target = unref(params) as ParamMap, requestOptions = unref(repositoryOptions)) => ({
+                params: { ...defaultParameters, ...target },
+                explicitKey: _checkKeyValue(target?.[keyPropertyName]),
+                requestOptions,
+            })
             type Destination = ReturnType<typeof destination>
             const writePayload = (value: SubmitPayload | undefined, target: Destination) => {
                 if (editor?.active !== false && isRef(payload) && isModelEcho(target, destination())) {
@@ -1126,8 +1129,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     return false
                 }
             }
-            const trackSubmission = (data: SubmitPayload, target: Destination) => {
-                if (!isRef(payload) || options.disablePayloadSync || !matchesDraft(payload.value, data)) {
+            type WriteBack = 'full' | 'key' | 'none'
+            const trackSubmission = (data: SubmitPayload, target: Destination, mode: WriteBack) => {
+                if (!isRef(payload) || options.disablePayloadSync || mode === 'none') {
+                    return undefined
+                }
+                if (mode === 'full' && !matchesDraft(payload.value, data)) {
                     return undefined
                 }
                 const draft = payload.value
@@ -1141,7 +1148,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                     writePayload({ ...draft, [field]: key }, target)
                 }
-                return drafts.begin(payload, target, sync, reconcile)
+                const baseline = mode === 'key' && data && typeof data === 'object' ? data : undefined
+                return drafts.begin(payload, target, sync, reconcile, baseline)
             }
             const withRecoveredKey = (data: SubmitPayload, target: Destination): SubmitPayload => {
                 if (!isRef(payload) || options.disablePayloadSync || field === undefined || Array.isArray(data) || unref(options.action) === 'create') {
@@ -1172,7 +1180,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const run = async (
                 newData: SubmitPayload | undefined,
                 target: Destination,
-                sync = true,
+                mode: WriteBack,
             ) => {
                 // The ID added to a request does not belong to the destination.
                 const newParams = { ...target.params }
@@ -1183,13 +1191,13 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     return executeReturn()
                 }
                 const submitted = newData
-                newData = sync ? withRecoveredKey(submitted, target) : submitted
-                if (
-                    !Array.isArray(newData)
-                    && _checkKeyValue(_getKeyValue(newData))
-                    && !newParams[keyPropertyName]
-                ) {
-                    newParams[keyPropertyName] = _getKeyValue(newData)
+                newData = mode === 'full' ? withRecoveredKey(submitted, target) : submitted
+                // A store default is a fallback, not an explicit routing override.
+                if (!target.explicitKey && !Array.isArray(newData)) {
+                    const key = _getKeyValue(newData)
+                    if (_checkKeyValue(key)) {
+                        newParams[keyPropertyName] = key
+                    }
                 }
                 const optionsAction = unref(options.action)
                 let action: StoreRepositoryAction | undefined = optionsAction ? StoreRepositoryAction[optionsAction] : undefined
@@ -1210,16 +1218,16 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const send = () => action === StoreRepositoryAction.update
                     ? repository.update(newData, newParams, target.requestOptions)
                     : repository.create(newData, newParams, target.requestOptions)
-                const finishDraft = sync ? trackSubmission(submitted, target) : undefined
+                const finishDraft = trackSubmission(submitted, target, mode)
                 // An edit queued before switching records must not abort a newer
                 // manual write to the record now displayed in the editor.
-                const save = sync ? mutate : _createMutation(owner)
+                const save = mode === 'full' ? mutate : _createMutation(owner)
                 const { aborted, query } = await save(action, newParams, send, finishDraft)
                 return executeReturn(aborted, query)
             }
             const recordFor = (data?: SubmitPayload) => data && typeof data === 'object' ? toRaw(data) : owner
-            const sendSave = (record: object, data: SubmitPayload | undefined, target: Destination, sync = true) => {
-                const task = run(data, target, sync)
+            const sendSave = (record: object, data: SubmitPayload | undefined, target: Destination, mode: WriteBack = 'full') => {
+                const task = run(data, target, mode)
                 pending.set(record, { target, task })
                 const done = () => {
                     if (pending.get(record)?.task === task) {
@@ -1255,6 +1263,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 return { ...data, [field]: key }
             }
+            const queuedWriteBack = (record: object, input: SubmitPayload, live: SubmitPayload | undefined, target: Destination): WriteBack => {
+                if (!isModelEcho(target, destination())) {
+                    return 'none'
+                }
+                const keyless = input && typeof input === 'object' && !Array.isArray(input) && !_checkKeyValue(_getKeyValue(input))
+                if (keyless && (record !== recordFor(live) || _checkKeyValue(_getKeyValue(live)))) {
+                    return 'none'
+                }
+                if (isModelEcho(input, live)) {
+                    return 'full'
+                }
+                // An ignored in-place edit predates the request watcher. Adopt
+                // only the ID of this create, never the older response body.
+                return keyless && unref(options.action) !== 'update' ? 'key' : 'none'
+            }
             let queuedFor: object | undefined
             const prepareSave = () => {
                 const source = unref(payload)
@@ -1287,8 +1310,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         return
                     }
                     const live = unref(payload)
-                    const sync = isModelEcho(input, live) && isModelEcho(target, destination())
-                    await sendSave(sync ? recordFor(live) : record, input, target, sync)
+                    const mode = queuedWriteBack(record, input, live, target)
+                    await sendSave(mode === 'full' ? recordFor(live) : record, input, target, mode)
                 }
             }
             const { stop, ignoreUpdates, execution, cancel } = initAutoExecuteSubmitHandlers(

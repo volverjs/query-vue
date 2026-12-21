@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
+- A queued create can recover its ID after an ignored in-place edit without replacing unsent fields or issuing another POST on the next save.
+- Copied binary views, buffers, regular expressions, maps and sets no longer cause false destination mismatches when recovering a generated ID.
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
 - Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.

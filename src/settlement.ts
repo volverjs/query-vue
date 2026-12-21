@@ -108,7 +108,22 @@ function enumerableKeys(value: object) {
     return Reflect.ownKeys(value).filter(key => Object.prototype.propertyIsEnumerable.call(value, key))
 }
 
+function bytes(value: object) {
+    if (ArrayBuffer.isView(value)) {
+        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    }
+    return value instanceof ArrayBuffer ? new Uint8Array(value) : undefined
+}
+
 function sameNativeValue(a: object, b: object) {
+    const left = bytes(a)
+    if (left) {
+        const right = bytes(b)
+        return left.length === right?.length && left.every((value, i) => value === right[i])
+    }
+    if (a instanceof RegExp && b instanceof RegExp) {
+        return a.source === b.source && a.flags === b.flags
+    }
     if (a instanceof URL && b instanceof URL) {
         return a.href === b.href
     }
@@ -122,29 +137,45 @@ function sameNativeValue(a: object, b: object) {
     return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
 }
 
-function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, object>): boolean {
+type Comparison = { pairs: WeakMap<object, object>, matched: WeakSet<object> }
+
+function sameValue(previous: unknown, incoming: unknown, seen: Comparison): boolean {
     const a = toRaw(previous)
     const b = toRaw(incoming)
-    if (Object.is(a, b)) {
-        return true
-    }
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
-        return false
+        return Object.is(a, b)
     }
-    if (seen.has(a)) {
-        return seen.get(a) === b
+    // Two distinct nodes must not match the same node in the other graph.
+    if (seen.pairs.has(a) || seen.matched.has(b)) {
+        return seen.pairs.get(a) === b
+    }
+    seen.pairs.set(a, b)
+    seen.matched.add(b)
+    if (a === b) {
+        return true
     }
     const prototype = Object.getPrototypeOf(a)
     if (prototype !== Object.getPrototypeOf(b)) {
         return false
     }
-    if (prototype !== Object.prototype && prototype !== null && !Array.isArray(a)) {
-        return sameNativeValue(a, b)
+    // Adapters can use iteration order when building a destination. Register
+    // the collection before descending so self-references also compare safely.
+    if (a instanceof Map && b instanceof Map) {
+        return a.size === b.size && sameValue([...a], [...b], seen)
     }
+    if (a instanceof Set && b instanceof Set) {
+        return a.size === b.size && sameValue([...a], [...b], seen)
+    }
+    if (prototype === Object.prototype || prototype === null || Array.isArray(a)) {
+        return sameFields(a, b, seen)
+    }
+    return sameNativeValue(a, b)
+}
+
+function sameFields(a: object, b: object, seen: Comparison) {
     if (Array.isArray(a) && (!Array.isArray(b) || a.length !== b.length)) {
         return false
     }
-    seen.set(a, b)
     const keys = enumerableKeys(a)
     return keys.length === enumerableKeys(b).length && keys.every(key =>
         Object.prototype.propertyIsEnumerable.call(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seen),
@@ -155,7 +186,7 @@ function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, o
 // associate the submitted data with it or suppress a parent edit as an echo.
 export function isModelEcho(previous: unknown, incoming: unknown): boolean {
     try {
-        return sameValue(previous, incoming, new WeakMap())
+        return sameValue(previous, incoming, { pairs: new WeakMap(), matched: new WeakSet() })
     }
     catch {
         return false
@@ -171,8 +202,8 @@ type DraftRecord = {
 
 // Resetting a form may leave defaults (for example quantity: 1) untouched.
 // A new object remains the unambiguous signal for switching to another record.
-function trackClear(source: object) {
-    const fields = Object.entries(source)
+function trackClear(source: object, baseline = source) {
+    const fields = Object.entries(baseline)
     return () => {
         let cleared = false
         for (const [name, initial] of fields) {
@@ -203,14 +234,14 @@ export function observeDraft(register: () => void, detached = false) {
     }
 }
 
-function trackDraft(draft: Ref) {
+function trackDraft(draft: Ref, queued?: object) {
     const target = draft.value
     const source = target && typeof target === 'object' ? toRaw(target) : draft
     let cleared: (() => boolean) | undefined
-    let edited = false
+    let edited = queued !== undefined
     // An editor can pause while another component continues editing the ref.
     const stop = observeDraft(() => {
-        cleared = source === draft || Array.isArray(source) ? undefined : trackClear(source)
+        cleared = source === draft || Array.isArray(source) ? undefined : trackClear(source, queued)
         watch(draft, () => {
             edited = true
         }, { deep: true, flush: 'sync', once: true })
@@ -254,8 +285,8 @@ export function createDraftOrder<T>() {
             records.set(toRaw(replacement), { latest: identity.order, pending: 0, identity })
         }
     }
-    const begin = (draft: Ref, target: unknown, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void) => {
-        const tracking = trackDraft(draft)
+    const begin = (draft: Ref, target: unknown, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void, queued?: object) => {
+        const tracking = trackDraft(draft, queued)
         if (!tracking) {
             return undefined
         }

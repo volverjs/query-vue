@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { h, nextTick, ref } from 'vue'
+import { effectScope, h, nextTick, ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { manualRepository, setupStoreTest } from './utils'
 
@@ -55,6 +55,81 @@ describe('autosave', () => {
             wrapper?.unmount()
             vi.useRealTimers()
         }
+    })
+
+    it.each(['edit', 'replace', 'clear', 'stop', 'rekey'])('reconciles only the first queued create ID after an ignored %s', async (change) => {
+        const { store, create, update, respond } = fixture(`queued-first-${change}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true })
+        draft.value.value = 'queued'
+        handle.ignoreUpdates(() => {
+            if (change === 'replace') {
+                draft.value = { value: 'replacement' }
+            }
+            else {
+                draft.value.value = change === 'clear' ? '' : 'unsent'
+            }
+        })
+        await flushPromises()
+        expect(create.mock.calls[0][0]).toEqual({ value: 'queued' })
+        if (change === 'stop') {
+            handle.stop()
+        }
+        if (change === 'rekey') {
+            handle.ignoreUpdates(() => {
+                draft.value.id = '42'
+            })
+        }
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        if (change === 'replace') {
+            expect(draft.value).toEqual({ value: 'replacement' })
+        }
+        else if (change === 'clear') {
+            expect(draft.value).toEqual({ value: '' })
+        }
+        else {
+            const id = change === 'rekey' ? '42' : '17'
+            expect(draft.value).toEqual({ id, value: 'unsent' })
+            const next = handle.execute()
+            expect(create).toHaveBeenCalledTimes(1)
+            expect(update.mock.calls[0][1]?.id).toBe(id)
+            respond[1]({ ok: true, data: [draft.value] })
+            await next
+        }
+        handle.cleanup()
+    })
+
+    it.each(['dispose', 'destination', 'replace'])('skips ID-only write-back after a change during the request: %s', async (change) => {
+        const { store, respond } = fixture(`queued-owner-${change}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const params = ref({ team: 'A' })
+        const scope = effectScope()
+        const handle = scope.run(() => store.submit(draft, params, { immediate: false, autoExecute: true }))!
+        draft.value.value = 'queued'
+        handle.ignoreUpdates(() => {
+            draft.value.value = 'unsent'
+        })
+        await flushPromises()
+        expect(respond).toHaveLength(1)
+        if (change === 'dispose') {
+            scope.stop()
+        }
+        else {
+            handle.ignoreUpdates(() => {
+                if (change === 'destination') {
+                    params.value = { team: 'B' }
+                }
+                else {
+                    draft.value = { value: 'unsent' }
+                }
+            })
+        }
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        expect(draft.value).toEqual({ value: 'unsent' })
+        expect(respond).toHaveLength(1)
+        scope.stop()
     })
 
     it.each(['replace', 'in-place'])('does not retarget a queued save through ignoreUpdates: %s', async (mode) => {

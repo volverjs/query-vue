@@ -18,6 +18,44 @@ function fixture(name: string) {
 describe('submit destination', () => {
     setupStoreTest()
 
+    it.each([
+        { params: {}, expected: '17' },
+        { params: { id: 'override' }, expected: 'override' },
+        { params: { id: 0 }, expected: 0 },
+    ])('routes the update to $expected before considering a default ID', async ({ params, expected }) => {
+        const { repository, respond } = manualRepository<Row>()
+        const update = vi.spyOn(repository, 'update')
+        const store = defineStoreRepository<Row>(repository, `precedence-${expected}`, {
+            defaultParameters: { id: 'fallback', team: 'A' },
+        })()
+        const request = store.submit(saved, params)
+        expect(update.mock.calls[0][1]).toEqual({ team: 'A', id: expected })
+        respond[0]({ ok: true, data: [saved] })
+        expect((await request).query?.params.id).toBe(expected)
+    })
+
+    it('prefers a recovered custom key over the store default while retaining defaults for creates', async () => {
+        type User = { uid?: number, name: string }
+        const { repository, respond } = manualRepository<User>()
+        const create = vi.spyOn(repository, 'create')
+        const update = vi.spyOn(repository, 'update')
+        const store = defineStoreRepository<User>(repository, 'default-uid', { keyProperty: 'uid', defaultParameters: { uid: 99 } })()
+        const draft = ref<User>({ name: 'first' })
+        const source = draft.value
+        const handle = store.submit(draft, {}, { immediate: false })
+        const first = handle.execute()
+        expect(create.mock.calls[0][1]?.uid).toBe(99)
+        draft.value = { name: 'other' }
+        respond[0]({ ok: true, data: [{ uid: 0, name: 'first' }] })
+        await first
+        draft.value = source
+        const second = handle.execute()
+        expect(update.mock.calls[0][1]?.uid).toBe(0)
+        respond[1]({ ok: true, data: [{ uid: 0, name: 'first' }] })
+        await second
+        handle.cleanup()
+    })
+
     it.each(['early', 'late', 'settled'])('never sends the ID returned by A to B (response: %s)', async (timing) => {
         const { store, create, update, respond } = fixture(`cross-team-${timing}`)
         const draft = ref<Row>({ value: 'initial' })
@@ -133,6 +171,89 @@ describe('submit destination', () => {
             respond[1]({ ok: true, data: [{ ...saved, value: 'edited' }] })
         }
         handle.stop()
+    })
+
+    it.each([
+        { kind: 'bytes', value: new Uint8Array([0, 1, 0]).subarray(1, 2), changed: new Uint8Array([2]) },
+        { kind: 'view', value: new DataView(new Uint8Array([1]).buffer), changed: new DataView(new Uint8Array([2]).buffer) },
+        { kind: 'buffer', value: new Uint8Array([1]).buffer, changed: new Uint8Array([2]).buffer },
+        { kind: 'regexp', value: /user/i, changed: /user/g },
+        { kind: 'map', value: new Map([['team', { id: 1 }]]), changed: new Map([['team', { id: 2 }]]) },
+        { kind: 'set', value: new Set([{ id: 1 }]), changed: new Set([{ id: 2 }]) },
+    ])('accepts a copied $kind destination but not a changed one', async ({ kind, value, changed }) => {
+        const { store, respond, update } = fixture(`target-${kind}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const target = { scope: value }
+        const handle = store.submit(draft, target, { keepAlive: true })
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        expect(draft.value.id).toBe('17')
+        const retry = handle.execute()
+        expect(update).toHaveBeenCalledOnce()
+        respond[1]({ ok: true, data: [saved] })
+        expect((await retry).isSuccess).toBe(true)
+        const blocked = handle.execute(undefined, { scope: changed })
+        expect(respond).toHaveLength(2)
+        expect((await blocked).isError).toBe(true)
+    })
+
+    it('compares cyclic collections in repository options without losing destination isolation', async () => {
+        const { store, respond, update } = fixture('cyclic-map')
+        const draft = ref<Row>({ value: 'initial' })
+        const scope = new Map<string, unknown>()
+        scope.set('self', scope)
+        scope.set('teams', new Set([1, 2]))
+        const handle = store.submit(draft, {}, { keepAlive: true, repositoryOptions: { scope } })
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        expect(draft.value.id).toBe('17')
+        scope.set('teams', new Set([1, 3]))
+        const blocked = handle.execute()
+        expect(update).not.toHaveBeenCalled()
+        expect((await blocked).isError).toBe(true)
+    })
+
+    it('does not equate a two-node cycle with a self reference', async () => {
+        const { store, respond, update } = fixture('collapsed-cycle')
+        const draft = ref<Row>({ value: 'initial' })
+        const a = new Map<string, unknown>()
+        const b = new Map<string, unknown>()
+        a.set('next', b)
+        b.set('next', a)
+        const handle = store.submit(draft, {}, { keepAlive: true, repositoryOptions: { scope: a } })
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        expect(draft.value.id).toBe('17')
+        a.set('next', a)
+        const blocked = handle.execute()
+        expect(update).not.toHaveBeenCalled()
+        expect((await blocked).isError).toBe(true)
+    })
+
+    it.each(['bytes', 'map', 'set'])('rejects a changed %s destination mutated in place', async (kind) => {
+        const { store, respond, update } = fixture(`mutated-${kind}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const bytes = new Uint8Array([0, 1, 0])
+        const map = new Map([['a', 1], ['b', 2]])
+        const set = new Set([1, 2])
+        const handle = store.submit(draft, { bytes, map, set }, { keepAlive: true })
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        expect(draft.value.id).toBe('17')
+        if (kind === 'bytes') {
+            bytes[1] = 2
+        }
+        else if (kind === 'map') {
+            map.delete('a')
+            map.set('a', 1)
+        }
+        else {
+            set.delete(1)
+            set.add(1)
+        }
+        const blocked = handle.execute()
+        expect(update).not.toHaveBeenCalled()
+        expect((await blocked).isError).toBe(true)
     })
 
     it.each([true, false])('compares native headers by value (unchanged: %s)', async (same) => {
