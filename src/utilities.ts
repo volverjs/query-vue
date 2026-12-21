@@ -16,78 +16,15 @@ import {
     computed,
     isRef,
     ref,
-    toRaw,
     unref,
     watch,
     watchEffect,
 } from 'vue'
 import { StoreRepositoryStatus } from './constants'
-
-// A query can mix raw response rows with Vue proxies from earlier pages.
-// structuredClone alone rejects proxies, while JSON loses dates and rejects BigInt.
-function copyValue(input: unknown, seen: WeakMap<object, unknown>): unknown {
-    if (input === null || typeof input !== 'object') {
-        return input
-    }
-    const value = toRaw(input)
-    if (seen.has(value)) {
-        return seen.get(value)
-    }
-    if (value instanceof Map || value instanceof Set) {
-        return copyCollection(value, seen)
-    }
-    if ('clone' in value && typeof value.clone === 'function') {
-        try {
-            const copy = value.clone()
-            seen.set(value, copy)
-            return copy
-        }
-        catch {
-            // A custom clone failure must not turn a confirmed write into a failed request.
-        }
-    }
-    if (value instanceof Date || value instanceof RegExp || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-        const copy = structuredClone(value)
-        seen.set(value, copy)
-        return copy
-    }
-    return copyFields(value, seen)
-}
-
-function copyFields(value: object, seen: WeakMap<object, unknown>): object {
-    const copy = Array.isArray(value) ? [] : Object.create(Object.getPrototypeOf(value))
-    if (Array.isArray(value)) {
-        copy.length = value.length
-    }
-    seen.set(value, copy)
-    for (const key of Reflect.ownKeys(value)) {
-        if (Object.prototype.propertyIsEnumerable.call(value, key)) {
-            Object.defineProperty(copy, key, {
-                value: copyValue(Reflect.get(value, key), seen),
-                enumerable: true,
-                configurable: true,
-                writable: true,
-            })
-        }
-    }
-    return copy
-}
-
-function copyCollection(value: Map<unknown, unknown> | Set<unknown>, seen: WeakMap<object, unknown>) {
-    if (value instanceof Map) {
-        const copy = new Map()
-        seen.set(value, copy)
-        value.forEach((v, k) => copy.set(copyValue(k, seen), copyValue(v, seen)))
-        return copy
-    }
-    const copy = new Set()
-    seen.set(value, copy)
-    value.forEach(v => copy.add(copyValue(v, seen)))
-    return copy
-}
+import { copyData } from './copy'
 
 export function clone<T>(value: T): T {
-    return copyValue(value, new WeakMap()) as T
+    return copyData(value)
 }
 
 export function initStatus() {
@@ -361,9 +298,11 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         const { stop: watchStopHandler, ignoreUpdates: watchIgnoreUpdates }
             = watchIgnorable(
                 [normalizedPayload, normalizedParams, normalizedExecuteWhen],
-                ([newPayload, newParams, newWhen], _) => {
-                    if (newWhen) {
-                        void resubmit(newPayload, newParams)
+                () => {
+                    // A create may have supplied an ID while this edit was queued.
+                    // The original watcher arguments still point to the keyless draft.
+                    if (normalizedExecuteWhen.value) {
+                        void resubmit()
                     }
                 },
                 { eventFilter, deep: true },

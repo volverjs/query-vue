@@ -6,7 +6,7 @@ import { createItemOrder } from './settlement'
 
 export type Rows<T> = { keys: AnyKey[], data: T[] }
 
-export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Map<string, StoreRepositoryHash>>) {
+export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Map<string, StoreRepositoryHash>>, keyPropertyName: string) {
     const order = createItemOrder<T>()
     const current = (hashKey: string) => toRaw(hashes.value.get(hashKey))
     const pending = new WeakMap<StoreRepositoryHash, AnyKey[]>()
@@ -29,7 +29,14 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
             finish(toRaw(owner))
         }
     }
+    // A synchronous cache hit from an item watcher sees the last complete page.
+    const before = new Map<unknown, T | undefined>()
+    let writing = false
+    const committed = (key: unknown) => writing && before.has(key) ? before.get(key) : items.value.get(key)
     const setRow = (key: AnyKey, row: T | undefined) => {
+        if (!before.has(key)) {
+            before.set(key, items.value.get(key))
+        }
         if (row === undefined) {
             items.value.delete(key)
         }
@@ -38,10 +45,10 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
         }
     }
 
-    // Synchronous watchers may start a refresh in the middle of a page. Its
-    // fallback must come from the last committed page, not the partial write.
-    const before = new Map<unknown, T | undefined>()
-    const committed = (key: unknown) => before.has(key) ? before.get(key) : items.value.get(key)
+    const endWrite = () => {
+        writing = false
+        before.clear()
+    }
     const rollback = () => {
         const referenced = referencedKeys()
         for (const [key, row] of before) {
@@ -62,15 +69,7 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
                 break
             }
             const newer = order.newer(owner, key)
-            if (newer) {
-                setRow(key, newer.row)
-            }
-            else {
-                if (!before.has(key)) {
-                    before.set(key, items.value.get(key))
-                }
-                items.value.set(key, data[i])
-            }
+            setRow(key, newer ? newer.row : data[i])
         }
     }
     const read = (
@@ -82,22 +81,27 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
     ) => {
         try {
             if (hash && rows && current(hashKey) === owner) {
+                writing = true
                 writePage(hashKey, owner, rows)
+                writing = current(hashKey) !== owner
             }
             // A row watcher can join during writePage; a status watcher can reset
             // the entire query. Capture all callers between these notifications.
             capture()
-            if (!hash || current(hashKey) !== owner) {
-                rollback()
-                return
-            }
-            rows?.keys.forEach((key, i) => order.claim(owner, key, rows.data[i]))
-            before.clear()
-            hashes.value.set(hashKey, hash)
         }
         finally {
-            before.clear()
+            const publish = hash && current(hashKey) === owner
+            if (publish) {
+                rows?.keys.forEach((key, i) => order.claim(owner, key, rows.data[i]))
+            }
+            else if (before.size) {
+                rollback()
+            }
+            endWrite()
             finish(owner)
+            if (publish) {
+                hashes.value.set(hashKey, hash)
+            }
         }
     }
 
@@ -110,7 +114,7 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
             const ownsHash = current(hashKey) === owner
             if (order.claim(owner, key, data[i])) {
                 if (ownsHash || items.value.has(key) || referenced.value.has(key)) {
-                    items.value.set(key, data[i])
+                    setRow(key, data[i])
                 }
             }
             else if (ownsHash) {
@@ -118,19 +122,29 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
             }
         }
     }
-    const remove = (owner: StoreRepositoryHash, selection: AnyKey | AnyKey[]) => {
-        for (const key of Array.isArray(selection) ? selection : [selection]) {
+    const selection = (owner: StoreRepositoryHash): AnyKey[] => {
+        const value = owner.params[keyPropertyName]
+        return Array.isArray(value) ? value : [value]
+    }
+    const remove = (owner: StoreRepositoryHash) => {
+        for (const key of selection(owner)) {
             if (order.claim(owner, key, undefined)) {
-                items.value.delete(key)
+                setRow(key, undefined)
             }
         }
     }
-    const mutation = (hashKey: string, owner: StoreRepositoryHash, hash: StoreRepositoryHash | undefined, rows: Rows<T> | undefined, selection?: AnyKey | AnyKey[]) => {
-        if (rows) {
-            save(hashKey, owner, rows)
+    const mutation = (hashKey: string, owner: StoreRepositoryHash, hash: StoreRepositoryHash | undefined, rows: Rows<T> | undefined, removed: boolean) => {
+        try {
+            writing = true
+            if (rows) {
+                save(hashKey, owner, rows)
+            }
+            else if (removed) {
+                remove(owner)
+            }
         }
-        else if (selection !== undefined) {
-            remove(owner, selection)
+        finally {
+            endWrite()
         }
         if (hash && current(hashKey) === owner) {
             hashes.value.set(hashKey, hash)
@@ -138,7 +152,7 @@ export function createPublication<T>(items: Ref<Map<unknown, T>>, hashes: Ref<Ma
     }
     const begin = (owner: StoreRepositoryHash) => {
         if (!owner.directory && owner.status === StoreRepositoryStatus.loading) {
-            order.begin(owner)
+            order.begin(owner, owner.action === StoreRepositoryAction.remove ? selection(owner) : undefined)
         }
     }
     return { current, begin, finish, retireRead, referencedKeys, committed, read, mutation }

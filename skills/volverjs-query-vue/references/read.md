@@ -80,9 +80,11 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
 - Calling `execute()` starts a manual read, which may use the cache, join a pending request
   or fetch again.
 - In the unreleased runtime, if separate requests for the same params overlap, only the latest
-  updates that query. Each caller gets its own copy of the rows, parameters and metadata.
-  Editing a snapshot does not edit the live cache. Only reads started with `group: true`
-  include other pages, and a reset starts a new group even if it reuses the same name.
+  updates that query. Each caller gets independent copies of plain data, including nested
+  records, parameters and metadata. Treat custom classes without `clone()` as read-only.
+  A throwing getter can be omitted and a detached buffer can be `undefined` in a snapshot;
+  neither changes the request outcome. Only reads started with `group: true` include other
+  pages, and a reset starts a new group even if it reuses the same name.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object

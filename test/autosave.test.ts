@@ -1,0 +1,180 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it, vi } from 'vitest'
+import { h, nextTick, ref } from 'vue'
+import { defineStoreRepository } from '../src/index'
+import { manualRepository, setupStoreTest } from './utils'
+
+type Row = { id?: string, value: string, quantity?: number }
+const saved = { id: '17', value: 'A' }
+
+function fixture(name: string) {
+    const manual = manualRepository<Row>()
+    const create = vi.spyOn(manual.repository, 'create')
+    const update = vi.spyOn(manual.repository, 'update')
+    const store = defineStoreRepository<Row>(manual.repository, name, { cleanUpEvery: false })()
+    return { ...manual, store, create, update }
+}
+
+describe('autosave', () => {
+    setupStoreTest()
+
+    it.each(['composable', 'provider'])('uses the ID confirmed before the queued edit runs: %s', async (mode) => {
+        vi.useFakeTimers()
+        const { store, create, update, respond } = fixture(`queued-${mode}`)
+        const draft = ref<Row>({ value: 'A' })
+        const options = { immediate: true, keepAlive: true, autoExecute: true, autoExecuteDebounce: 50 }
+        const handle = mode === 'composable' ? store.submit(draft, {}, options) : undefined
+        const wrapper = handle
+            ? undefined
+            : mount({
+                    render: () => h(store.SubmitProvider, {
+                        'modelValue': draft.value,
+                        'onUpdate:modelValue': (value: Row) => {
+                            draft.value = value
+                        },
+                        options,
+                    }),
+                })
+        try {
+            draft.value.value = 'edited'
+            await nextTick()
+            respond[0]({ ok: true, data: [saved] })
+            await vi.advanceTimersByTimeAsync(1)
+            expect(draft.value).toEqual({ id: '17', value: 'edited' })
+            await vi.advanceTimersByTimeAsync(55)
+            expect(create).toHaveBeenCalledTimes(1)
+            expect(update).toHaveBeenCalledTimes(1)
+            expect(update.mock.calls[0][0]).toEqual(draft.value)
+            expect(update.mock.calls[0][1]?.id).toBe('17')
+            respond[1]({ ok: true, data: [{ ...draft.value }] })
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(2)
+        }
+        finally {
+            handle?.stop()
+            wrapper?.unmount()
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not resubmit a copied model echo but still saves subsequent edits', async () => {
+        const { store, respond } = fixture('copied-echo')
+        const draft = ref<Row>({ value: 'A' })
+        const wrapper = mount({
+            render: () => h(store.SubmitProvider, {
+                'modelValue': draft.value,
+                'onUpdate:modelValue': (value: Row) => {
+                    draft.value = { ...value }
+                },
+                'options': { immediate: true, autoExecute: true },
+            }),
+        })
+        respond[0]({ ok: true, data: [saved] })
+        await nextTick()
+        await nextTick()
+        expect(respond).toHaveLength(1)
+        draft.value.value = 'edited'
+        await nextTick()
+        expect(respond).toHaveLength(2)
+        respond[1]({ ok: true, data: [{ ...draft.value }] })
+        await nextTick()
+        await nextTick()
+        expect(respond).toHaveLength(2)
+        wrapper.unmount()
+    })
+
+    it('keeps the newest server response when the parent delays the model echo', async () => {
+        const { store, respond } = fixture('delayed-echo')
+        const wrapper = mount(store.SubmitProvider, { props: { modelValue: { value: 'draft' } } })
+        const vm = wrapper.vm as unknown as { execute: () => Promise<unknown> }
+        const first = vm.execute()
+        const latest = vm.execute()
+        const normalized = { id: '2', value: 'normalized', quantity: 3 }
+        respond[1]({ ok: true, data: [normalized] })
+        await latest
+        respond[0]({ ok: true, data: [saved] })
+        await first
+        expect(wrapper.emitted('update:modelValue')).toEqual([[normalized]])
+        wrapper.unmount()
+    })
+
+    it.each(['empty', 'copied', 'sanitized'])('writes the ID back after an explicit %s create', async (kind) => {
+        const { store, respond, update } = fixture(`manual-${kind}`)
+        const draft = ref<Row | undefined>(kind === 'empty' ? undefined : { value: ' A ' })
+        const action = store.submit(draft, {}, { immediate: false, bindCreatePayload: kind === 'sanitized' })
+        const input = kind === 'copied' ? { ...draft.value! } : { value: 'A' }
+        const first = action.execute(input)
+        respond[0]({ ok: true, data: [saved] })
+        await first
+        expect(draft.value).toEqual(saved)
+        const second = action.execute()
+        expect(update).toHaveBeenCalledTimes(1)
+        respond[1]({ ok: true, data: [saved] })
+        await second
+    })
+
+    it.each(['before', 'after'])('can save A again when returning %s its create finishes while B is pending', async (when) => {
+        const { store, respond, update } = fixture(`pending-B-${when}`)
+        const draft = ref<Row>({ value: 'A' })
+        const original = draft.value
+        const first = store.submit(draft)
+        draft.value = { value: 'B' }
+        const second = store.submit(draft)
+        if (when === 'before') {
+            draft.value = original
+        }
+        respond[0]({ ok: true, data: [saved] })
+        await first
+        if (when === 'after') {
+            expect(draft.value).toEqual({ value: 'B' })
+            draft.value = original
+        }
+        else {
+            expect(draft.value.id).toBe('17')
+        }
+        draft.value.value = 'changed'
+        const retry = store.submit(draft)
+        expect(update.mock.calls[0]?.[0]).toEqual({ id: '17', value: 'changed' })
+        respond[2]({ ok: true, data: [{ ...saved, value: 'changed' }] })
+        await retry
+        respond[1]({ ok: true, data: [{ id: '18', value: 'B' }] })
+        await second
+        expect(draft.value.id).toBe('17')
+    })
+
+    it('does not bind an unrelated keyless payload without opt-in', async () => {
+        const { store, respond } = fixture('unrelated-create')
+        const draft = ref<Row>({ value: 'B' })
+        const handle = store.submit(draft, {}, { immediate: false })
+        const request = handle.execute({ value: 'A' })
+        respond[0]({ ok: true, data: [saved] })
+        expect((await request).item).toEqual(saved)
+        expect(draft.value).toEqual({ value: 'B' })
+    })
+
+    it('remembers a confirmed ID when its draft was not displayed at settlement', async () => {
+        const { store, respond, update } = fixture('background-create')
+        const draft = ref<Row>({ value: 'A' })
+        const original = draft.value
+        const first = store.submit(draft)
+        draft.value = { value: 'B' }
+        respond[0]({ ok: true, data: [saved] })
+        await first
+        expect(draft.value).toEqual({ value: 'B' })
+        draft.value = original
+        const second = store.submit(draft)
+        expect(update.mock.calls[0]?.[0]).toEqual(saved)
+        respond[1]({ ok: true, data: [saved] })
+        await second
+    })
+
+    it('does not attach a generated ID after clearing a form with nonempty defaults', async () => {
+        const { store, respond } = fixture('clear-defaults')
+        const draft = ref<Row>({ value: 'A', quantity: 1 })
+        const save = store.submit(draft)
+        Object.assign(draft.value, { value: '', quantity: 1 })
+        respond[0]({ ok: true, data: [saved] })
+        await save
+        expect(draft.value).toEqual({ value: '', quantity: 1 })
+    })
+})

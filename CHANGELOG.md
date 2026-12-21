@@ -7,10 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `submit()` accepts `bindCreatePayload: true` to associate a transformed, keyless `execute()` payload with the bound draft.
+
 ### Fixed
 
-- A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads and discarded pages no longer retain unrelated rows for ordering.
-- Each awaited result has its own rows, parameters and metadata. Editing the result does not mutate the live cache. Reusing a query name after a reset no longer mixes pages from different groups.
+- A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
+- Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
+- Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
+- A queued autosave picks up the ID assigned by a completed create. A pending save of a different record no longer blocks ID recovery.
 - A pending DELETE keeps its original selection when a reactive array changes. A successful save no longer inherits metadata from a previous write.
 - A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
 - `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.

@@ -111,9 +111,14 @@ on the same edited record. `SubmitProvider` emits that change through `update:mo
 
 ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
 is a request parameter, not a writable field. For getters and arrays, use the successful
-call's returned data. Replace the ref's value to start a new record. Clearing all fields
-in place suppresses ID recovery, but reusing that object for new edits before the response
-arrives cannot be distinguished from editing the original record.
+call's returned data. A queued autosave uses the current draft and its confirmed ID when
+it runs. Switching records does not delay ID recovery for a different object. Replace the
+ref's value to start a new record: editing the same object in place can be ambiguous.
+
+For a new record, `execute({ ...draft.value })` can write back to the same draft. If you
+transform a keyless payload before sending it, set `bindCreatePayload: true` on `submit()`
+only when that action always saves the bound record. Otherwise a different keyless object
+is treated as unrelated. `disablePayloadSync: true` still takes precedence.
 
 ```ts
 const draft = ref<User>({ username: 'ada' })

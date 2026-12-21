@@ -83,6 +83,8 @@ export type StoreRepositorySubmitOptions<
     autoExecuteOnWindowFocus?: boolean
     autoExecuteOnDocumentVisibility?: boolean
     disablePayloadSync?: boolean
+    /** Associate a transformed, keyless execute() payload with the bound new draft. */
+    bindCreatePayload?: boolean
     action?: Ref<StoreRepositorySubmitAction> | StoreRepositorySubmitAction
     repositoryOptions?: Ref<RepositorySubmitOptions> | RepositorySubmitOptions
 }
