@@ -22,6 +22,7 @@ import {
 } from 'vue'
 import { StoreRepositoryStatus } from './constants'
 import { copyData } from './copy'
+import { observeDraft } from './settlement'
 
 export function clone<T>(value: T): T {
     return copyData(value)
@@ -270,6 +271,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         params?: ParamMap,
     ) => Promise<TResult>,
     options: StoreRepositorySubmitOptions<TRequest> = {},
+    prepare?: () => (current: () => boolean) => void,
 ) {
     const {
         immediate = true,
@@ -279,81 +281,71 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         autoExecuteOnWindowFocus = false,
         autoExecuteOnDocumentVisibility = false,
     } = options
-    let ignoreUpdates: IgnoredUpdater | undefined
-    let stopHandler: WatchStopHandle | undefined
-    let executeOnFocusStopHandler: WatchStopHandle | undefined
-    let documentVisibilityStopHandler: WatchStopHandle | undefined
-    const normalizedPayload = isRef(payload) ? payload : computed(() => payload)
-    const normalizedParams = isRef(params)
-        ? (params as Ref<ParamMap>)
-        : computed(() => params)
-    const normalizedExecuteWhen = isRef(executeWhen)
+    const eligible = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(payload), unref(params) as ParamMap))
-    const { eventFilter, cancel } = createAutoExecuteFilter(autoExecuteDebounce)
-    // the handlers below do not await: `execute()` never rejects, a failure
-    // lands in the query state
-    // auto-submit on item or params change
-    if (autoExecute) {
-        const { stop: watchStopHandler, ignoreUpdates: watchIgnoreUpdates }
-            = watchIgnorable(
-                [normalizedPayload, normalizedParams, normalizedExecuteWhen],
-                () => {
-                    // A create may have supplied an ID while this edit was queued.
-                    // The original watcher arguments still point to the keyless draft.
-                    if (normalizedExecuteWhen.value) {
-                        void resubmit()
-                    }
-                },
-                { eventFilter, deep: true },
-            )
-        ignoreUpdates = watchIgnoreUpdates
-        stopHandler = watchStopHandler
+    let ignoring = false
+    const ignoreUpdates: IgnoredUpdater = (update) => {
+        const previous = ignoring
+        ignoring = true
+        try {
+            update()
+        }
+        finally {
+            ignoring = previous
+        }
     }
-    else {
-        const { stop: watchStopHandler, ignoreUpdates: watchIgnoreUpdates }
-            = watchIgnorable(
-                normalizedExecuteWhen,
-                (newWhen, oldWhen) => {
-                    if (newWhen && !oldWhen) {
-                        void resubmit(unref(payload), unref(params) as ParamMap)
-                    }
-                },
-                { eventFilter, deep: true },
-            )
-        ignoreUpdates = watchIgnoreUpdates
-        stopHandler = watchStopHandler
+    let generation = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cancel = () => {
+        generation++
+        clearTimeout(timer)
     }
-
-    // execute on window focus
+    const queue = (delay: number) => {
+        if (ignoring) {
+            return
+        }
+        cancel()
+        if (!eligible.value) {
+            return
+        }
+        // Capture at the edit, not when the timer fires: ignoreUpdates can
+        // replace the draft or mutate parameters in the very same tick.
+        const save = prepare?.() ?? resubmit.bind(null, unref(payload), unref(params) as ParamMap)
+        const ticket = generation
+        const current = () => generation === ticket && eligible.value
+        const run = () => {
+            if (current()) {
+                void save(current)
+            }
+        }
+        if (delay > 0) {
+            timer = setTimeout(run, delay)
+        }
+        else {
+            queueMicrotask(run)
+        }
+    }
+    const source = autoExecute ? () => [unref(payload), unref(params), eligible.value] : eligible
+    const observe = (deep: boolean) => watch(source, () => queue(unref(autoExecuteDebounce)), { deep, flush: 'sync' })
+    const deep = autoExecute && observeDraft(() => observe(true))
+    const stops = [deep || observe(false)]
     if (autoExecuteOnWindowFocus) {
-        const focused = useWindowFocus()
-        executeOnFocusStopHandler = watch(focused, (isFocused) => {
-            if (isFocused && normalizedExecuteWhen.value) {
-                void resubmit()
-            }
-        })
+        stops.push(watch(useWindowFocus(), focused => focused && queue(0)))
     }
-    // execute on document visibility
     if (autoExecuteOnDocumentVisibility) {
-        const visibility = useDocumentVisibility()
-        documentVisibilityStopHandler = watch(visibility, (visibilityState) => {
-            if (visibilityState === 'visible' && normalizedExecuteWhen.value) {
-                void resubmit()
-            }
-        })
+        stops.push(watch(useDocumentVisibility(), state => state === 'visible' && queue(0)))
     }
     const stop = () => {
         cancel()
-        stopHandler?.()
-        executeOnFocusStopHandler?.()
-        documentVisibilityStopHandler?.()
+        stops.forEach(dispose => dispose())
     }
+    tryOnScopeDispose(cancel)
     // A watcher of the initial submission can dispose this scope before resubmit returns.
-    const execution = immediate && normalizedExecuteWhen.value
+    const execution = immediate && eligible.value
         ? resubmit(unref(payload), unref(params) as ParamMap)
         : undefined
-    return { stop, ignoreUpdates, execution }
+    return { stop, ignoreUpdates, execution, cancel }
 }
 
 export function getRandomValues() {

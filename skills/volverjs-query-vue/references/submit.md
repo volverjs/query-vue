@@ -104,16 +104,21 @@ async function saveUser(username: string) {
 By default, `submit()` writes the successful response back to the payload ref. This is how
 `SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
 
-In the unreleased runtime, a response cannot replace a draft after a reactive edit,
-a change of record or disposal of the submitting scope. `execute(otherRecord)` does not
-write an unrelated response into the bound draft. A create can still fill a missing ID
-on the same edited record. `SubmitProvider` emits that change through `update:modelValue`.
+In the unreleased 2.2.0 runtime, a response cannot replace a draft after a reactive edit
+or change of record. The scope that created `submit()` owns write-back, even when another
+scope calls `execute()`. Once the owner stops, the request still settles but no response
+or ID is written into the form. `keepAlive` retains the query, not the editor. If a getter
+prevents deep observation, rely on the returned result instead of automatic write-back.
 
 ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
 is a request parameter, not a writable field. For getters and arrays, use the successful
-call's returned data. A queued autosave uses the current draft and its confirmed ID when
-it runs. Switching records does not delay ID recovery for a different object. Replace the
-ref's value to start a new record: editing the same object in place can be ambiguous.
+call's returned data. Replace the ref's value to start a new record.
+
+An autosave captures the edit and its parameters before the debounce delay. Changing
+records through `ignoreUpdates()` does not redirect that edit. Use `stop()` to discard
+queued work. On one action, a queued edit to the same draft waits for a pending create
+and uses the confirmed ID. If the create fails or is aborted, check the server before
+retrying: the action does not automatically repeat an unconfirmed POST.
 
 For a new record, `execute({ ...draft.value })` can write back to the same draft. If you
 transform a keyless payload before sending it, set `bindCreatePayload: true` on `submit()`
@@ -126,7 +131,10 @@ const { isSuccess } = submit(draft)
 // after success: draft.value.id is populated from the response
 ```
 
-The write-back is wrapped so it does **not** retrigger an `autoExecute` submit.
+`SubmitProvider` keeps watching the parent record until the parent adopts the saved model.
+It recognizes the last two outstanding plain model updates, including equivalent copies,
+so echoing them does not trigger another save. Apply asynchronous updates in order: a
+late echo and an intentional replacement with identical data can be indistinguishable.
 
 ## Options
 

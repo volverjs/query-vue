@@ -19,8 +19,10 @@ import { defineStore } from 'pinia'
 import {
     computed,
     defineComponent,
+    getCurrentScope,
     isRef,
     markRaw,
+    nextTick,
     onBeforeUnmount,
     ref,
     shallowRef,
@@ -31,7 +33,7 @@ import {
 } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
-import { createDraftOrder, isModelEcho } from './settlement'
+import { createDraftOrder, isModelEcho, observeDraft } from './settlement'
 import {
     clone,
     getRandomValues,
@@ -61,11 +63,17 @@ function mergeMetadata(previous: ParamMap, metadata?: ParamMap) {
 }
 
 function requestFailure(reason: unknown) {
-    const message = typeof reason === 'string' && reason ? reason : 'Repository request failed'
-    return {
-        status: StoreRepositoryStatus.error,
-        error: reason instanceof Error ? reason : new Error(message, { cause: reason }),
+    const status = StoreRepositoryStatus.error
+    try {
+        if (reason instanceof Error) {
+            return { status, error: reason }
+        }
     }
+    catch {
+        // A revoked proxy can throw even when inspecting its prototype.
+    }
+    const message = typeof reason === 'string' && reason ? reason : 'Repository request failed'
+    return { status, error: new Error(message, { cause: reason }) }
 }
 
 export function defineStoreRepository<TRequest, TResponse = TRequest>(repository: Repository<TRequest, TResponse> | RepositoryHttp<TRequest, TResponse>, name: string, options: StoreRepositoryOptions<TResponse> = {}) {
@@ -331,9 +339,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             listeners: Set<ReadListener>,
             { hash, rows, result }: Settlement,
         ) => {
+            // An item watcher can edit a row in place or join the read. Preserve
+            // the response graph now, but deliver it after all rows are written.
+            const receipt = rows && hash ? clone({ data: result.data, metadata: result.metadata, params: owner.params }) : undefined
             const snapshot = result.status === StoreRepositoryStatus.idle
                 ? undefined
-                : { ...result, hashKey, params: owner.params, directory: owner.directory, timestamp: hash?.timestamp ?? Date.now() }
+                : { ...result, params: owner.params, ...receipt, hashKey, directory: owner.directory, timestamp: hash?.timestamp ?? Date.now() }
             publication.read(hashKey, owner, hash, rows, () => {
                 for (const capture of listeners) {
                     capture(snapshot)
@@ -1077,8 +1088,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 aborted,
             })
             const mutate = _createMutation(owner)
+            // Manual and debounced executions need not run in the editor's scope.
+            const editor = getCurrentScope()
             const writePayload = (value: SubmitPayload | undefined) => {
-                if (isRef(payload)) {
+                if (editor?.active !== false && isRef(payload)) {
                     // SubmitProvider emits update:modelValue through the ref setter.
                     // eslint-disable-next-line ts/no-use-before-define
                     ignoreUpdates(() => {
@@ -1131,24 +1144,27 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return { ...data, [field]: key }
             }
 
-            // execute function
-            const execute = async (
+            type SaveResult = ReturnType<typeof executeReturn>
+            type RequestOptions = Parameters<typeof repository.create>[2]
+            const pending = new WeakMap<object, Promise<SaveResult>>()
+            const run = async (
                 newData?: SubmitPayload,
                 newParams?: ParamMap,
-                newRepositoryOptions?: Parameters<typeof repository.create>[2],
+                requestOptions?: RequestOptions,
+                sync = true,
             ) => {
                 newData = newData ?? unref(payload)
                 // a copy: the payload key below must not leak into the caller's
                 // params, the next execution would keep it
                 newParams = { ...(newParams ?? unref(params)) }
                 if (
-                    !newData
+                    newData == null || newData === ''
                     || (Array.isArray(newData) && newData.length === 0)
                 ) {
                     return executeReturn()
                 }
                 const submitted = newData
-                newData = withRecoveredKey(submitted)
+                newData = sync ? withRecoveredKey(submitted) : submitted
                 if (
                     !Array.isArray(newData)
                     && _checkKeyValue(_getKeyValue(newData))
@@ -1158,10 +1174,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 newParams = clone({ ...defaultParameters, ...newParams })
 
-                // action
-                const optionsAction = unref(
-                    options?.action,
-                )
+                const optionsAction = unref(options.action)
                 let action: StoreRepositoryAction | undefined = optionsAction ? StoreRepositoryAction[optionsAction] : undefined
                 if (!action) {
                     if (!Array.isArray(newData)) {
@@ -1177,24 +1190,75 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             : StoreRepositoryAction.create
                     }
                 }
-                const repositorySubmitOptions = newRepositoryOptions ?? unref(repositoryOptions)
                 const send = () => action === StoreRepositoryAction.update
-                    ? repository.update(newData, newParams, repositorySubmitOptions)
-                    : repository.create(newData, newParams, repositorySubmitOptions)
-                const finishDraft = trackSubmission(submitted)
-                const { aborted, query } = await mutate(action, newParams, send, finishDraft)
+                    ? repository.update(newData, newParams, requestOptions)
+                    : repository.create(newData, newParams, requestOptions)
+                const finishDraft = sync ? trackSubmission(submitted) : undefined
+                // An edit queued before switching records must not abort a newer
+                // manual write to the record now displayed in the editor.
+                const save = sync ? mutate : _createMutation(owner)
+                const { aborted, query } = await save(action, newParams, send, finishDraft)
                 return executeReturn(aborted, query)
             }
-            const { stop, ignoreUpdates, execution } = initAutoExecuteSubmitHandlers(
+            const recordFor = (data?: SubmitPayload) => data && typeof data === 'object' ? toRaw(data) : owner
+            const remember = (record: object, task: Promise<SaveResult>) => {
+                pending.set(record, task)
+                const done = () => {
+                    if (pending.get(record) === task) {
+                        pending.delete(record)
+                    }
+                }
+                void task.then(done, done)
+                return task
+            }
+            const submitNow = (data?: SubmitPayload, target?: ParamMap, requestOptions?: RequestOptions) => {
+                const record = recordFor(data ?? unref(payload))
+                return remember(record, run(data, target, requestOptions ?? unref(repositoryOptions)))
+            }
+            let queuedFor: object | undefined
+            const prepareSave = () => {
+                const source = unref(payload)
+                const record = recordFor(source)
+                queuedFor = record
+                const data = clone(source)
+                const target = clone(unref(params) as ParamMap)
+                const requestOptions = clone(unref(repositoryOptions))
+                const action = unref(options.action)
+                const previous = pending.get(record)
+                return async (current: () => boolean) => {
+                    const result = previous && await previous
+                    if (!current() || data == null || action !== unref(options.action)) {
+                        return
+                    }
+                    queuedFor = undefined
+                    // Only the confirmed ID may cross from an earlier create into a
+                    // queued edit. Never substitute another record or its parameters.
+                    let input = data
+                    if (result && !action && !Array.isArray(data) && !_checkKeyValue(_getKeyValue(data))) {
+                        if (!result.isSuccess || result.aborted || field === undefined || result.data.length !== 1) {
+                            return
+                        }
+                        input = { ...data, [field]: _getKeyValue(result.data[0]) }
+                    }
+                    const live = unref(payload)
+                    const sync = isModelEcho(input, live) && isModelEcho(target, unref(params))
+                    await remember(sync ? recordFor(live) : record, run(input, target, requestOptions, sync))
+                }
+            }
+            const { stop, ignoreUpdates, execution, cancel } = initAutoExecuteSubmitHandlers(
                 payload,
                 params,
-                execute,
-                {
-                    ...options,
-                    autoExecuteDebounce:
-						options?.autoExecuteDebounce ?? defaultDebounce,
-                },
+                submitNow,
+                { ...options, autoExecuteDebounce: options.autoExecuteDebounce ?? defaultDebounce },
+                prepareSave,
             )
+            const execute = (newData?: SubmitPayload, newParams?: ParamMap, newRepositoryOptions?: RequestOptions) => {
+                if (queuedFor === recordFor(newData ?? unref(payload))) {
+                    cancel()
+                    queuedFor = undefined
+                }
+                return submitNow(newData, newParams, newRepositoryOptions)
+            }
             owner.stop = stop
             return toAwaitable({
                 query: storeQuery,
@@ -1212,6 +1276,66 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 ignoreUpdates,
                 cleanup,
             }, execution, executeReturn, release)
+        }
+
+        const bindSubmitModel = (
+            parent: Ref<SubmitPayload | undefined>,
+            params: Ref<ParamMap | undefined>,
+            options: Parameters<typeof submit>[2],
+            emit: (value: SubmitPayload | undefined) => void,
+        ) => {
+            const model = shallowRef(parent.value)
+            const target = shallowRef(params.value)
+            // Keep at most the last two unacknowledged values. A parent can copy
+            // an emission or apply the preceding one after its successor.
+            const echoes: (SubmitPayload | undefined)[] = []
+            const local = computed({
+                get: () => model.value,
+                set: (value) => {
+                    model.value = value
+                    echoes.push(clone(value))
+                    if (echoes.length > 2) {
+                        echoes.shift()
+                    }
+                    emit(value)
+                },
+            }) as Ref<SubmitPayload | undefined>
+            const { then: _then, ignoreUpdates, ...state } = submit(local, target as Ref<ParamMap>, options)
+            let ignoringParent = false
+            const fromParent = (update: () => void) => ignoringParent ? ignoreUpdates(update) : update()
+            watch(params, value => fromParent(() => {
+                target.value = value
+            }), { flush: 'sync' })
+            const accept = (value: SubmitPayload | undefined, previous: SubmitPayload | undefined) => {
+                const echo = value === previous ? -1 : echoes.findIndex(item => isModelEcho(item, value))
+                if (echo !== -1) {
+                    echoes.splice(echo, 1)
+                    if (isModelEcho(model.value, value)) {
+                        ignoreUpdates(() => {
+                            model.value = value
+                        })
+                    }
+                    return
+                }
+                fromParent(() => {
+                    model.value = value
+                })
+            }
+            const observed = observeDraft(() => watch(parent, accept, { deep: true, flush: 'sync' }))
+            if (!observed) {
+                watch(parent, accept, { flush: 'sync' })
+            }
+            return {
+                ...state,
+                ignoreUpdates: (update: () => void) => {
+                    // A change made through the slot reaches props on the next render.
+                    ignoreUpdates(update)
+                    ignoringParent = true
+                    void nextTick(() => {
+                        ignoringParent = false
+                    })
+                },
+            }
         }
 
         const SubmitProvider = markRaw(
@@ -1241,31 +1365,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 emits: ['update:modelValue'],
                 setup(props, { slots, expose, emit }) {
                     const { modelValue, params, options } = toRefs(props)
-                    const model = shallowRef(modelValue.value)
-                    let emitted: { value: unknown } | undefined
-                    const localItem = computed({
-                        get: () => model.value,
-                        set: (value) => {
-                            // The parent can defer the prop echo until another request settles.
-                            model.value = value
-                            emitted = { value: toRaw(value) }
-                            emit('update:modelValue', value)
-                        },
-                    }) as Ref<SubmitPayload | undefined>
-                    const { then: _then, ...toExpose } = submit(localItem, params, options.value)
-                    // A parent can copy the emitted record before echoing it in a later render.
-                    watch(modelValue, (value) => {
-                        const echo = emitted && isModelEcho(emitted.value, value)
-                        emitted = undefined
-                        if (echo) {
-                            toExpose.ignoreUpdates(() => {
-                                model.value = value
-                            })
-                        }
-                        else {
-                            model.value = value
-                        }
-                    }, { flush: 'sync' })
+                    const toExpose = bindSubmitModel(modelValue, params, options.value, value => emit('update:modelValue', value))
                     expose(toExpose)
                     onBeforeUnmount(() => {
                         toExpose.cleanup()

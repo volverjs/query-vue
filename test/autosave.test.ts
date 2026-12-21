@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { h, nextTick, ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
@@ -55,6 +55,128 @@ describe('autosave', () => {
             wrapper?.unmount()
             vi.useRealTimers()
         }
+    })
+
+    it.each(['replace', 'in-place'])('does not retarget a queued save through ignoreUpdates: %s', async (mode) => {
+        vi.useFakeTimers()
+        const { store, update, respond } = fixture(`ignored-${mode}`)
+        const draft = ref({ ...saved })
+        const params = ref({ target: 'one' })
+        const save = store.submit(draft, params, { immediate: false, autoExecute: true, autoExecuteDebounce: 50 })
+        try {
+            draft.value.value = 'queued'
+            await nextTick()
+            save.ignoreUpdates(() => {
+                if (mode === 'replace') {
+                    draft.value = { id: '42', value: 'ignored' }
+                    params.value = { target: 'two' }
+                }
+                else {
+                    draft.value.value = 'ignored'
+                    params.value.target = 'two'
+                }
+            })
+            expect(respond).toHaveLength(0)
+            await vi.advanceTimersByTimeAsync(60)
+            expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'queued' })
+            expect(update.mock.calls[0][1]?.target).toBe('one')
+            respond[0]({ ok: true, data: [saved] })
+            await vi.advanceTimersByTimeAsync(60)
+            expect(draft.value.value).toBe('ignored')
+            expect(respond).toHaveLength(1)
+        }
+        finally {
+            save.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not drop the queued edit to A when manually saving B', async () => {
+        vi.useFakeTimers()
+        const { store, update, respond } = fixture('manual-switch')
+        const draft = ref({ ...saved })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true, autoExecuteDebounce: 50 })
+        try {
+            draft.value.value = 'queued'
+            handle.ignoreUpdates(() => {
+                draft.value = { id: '42', value: 'manual' }
+            })
+            const manual = handle.execute()
+            await vi.advanceTimersByTimeAsync(60)
+            expect(update.mock.calls.map(([row]) => row)).toEqual([draft.value, { id: '17', value: 'queued' }])
+            respond[0]({ ok: true, data: [draft.value] })
+            respond[1]({ ok: true, data: [saved] })
+            expect((await manual).isSuccess).toBe(true)
+            expect(draft.value.id).toBe('42')
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['finish', 'stop', 'fail'])('coalesces edits until a slow create settles: %s', async (mode) => {
+        vi.useFakeTimers()
+        const { store, respond, fail, update, create } = fixture(`slow-create-${mode}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const handle = store.submit(draft, {}, { autoExecute: true, autoExecuteDebounce: 50 })
+        try {
+            for (const edit of ['first', 'last']) {
+                draft.value.value = edit
+                await vi.advanceTimersByTimeAsync(60)
+                expect(create).toHaveBeenCalledTimes(1)
+                expect(update).not.toHaveBeenCalled()
+            }
+            if (mode === 'stop') {
+                handle.stop()
+            }
+            if (mode === 'fail') {
+                fail[0](new Error('Server did not confirm creation'))
+            }
+            else {
+                respond[0]({ ok: true, data: [saved] })
+            }
+            await vi.advanceTimersByTimeAsync(60)
+            expect(create).toHaveBeenCalledTimes(1)
+            if (mode === 'finish') {
+                expect(update).toHaveBeenCalledTimes(1)
+                expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'last' })
+                respond[1]({ ok: true, data: [{ ...saved, value: 'last' }] })
+            }
+            else {
+                expect(update).not.toHaveBeenCalled()
+            }
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['success', 'failure'])('waits for the first update after ID recovery and preserves the next edit on %s', async (outcome) => {
+        const { store, create, update, respond, fail } = fixture(`sequence-${outcome}`)
+        const draft = ref<Row>({ value: 'initial' })
+        const handle = store.submit(draft, {}, { autoExecute: true, keepAlive: true })
+        draft.value.value = 'first edit'
+        await nextTick()
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        await nextTick()
+        expect(update).toHaveBeenCalledTimes(1)
+        draft.value.value = 'last edit'
+        await nextTick()
+        expect(update).toHaveBeenCalledTimes(1)
+        if (outcome === 'success') {
+            respond[1]({ ok: true, data: [{ ...saved, value: 'first edit' }] })
+        }
+        else {
+            fail[1](new Error('First edit failed'))
+        }
+        await flushPromises()
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(update.mock.calls[1][0]).toEqual({ id: '17', value: 'last edit' })
+        respond[2]({ ok: true, data: [{ ...saved, value: 'last edit' }] })
+        handle.stop()
     })
 
     it('does not resubmit a copied model echo but still saves subsequent edits', async () => {

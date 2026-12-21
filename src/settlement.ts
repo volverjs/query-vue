@@ -1,6 +1,6 @@
 import type { Ref } from 'vue'
 import type { AnyKey, StoreRepositoryHash } from './types'
-import { effectScope, getCurrentScope, toRaw, watch } from 'vue'
+import { effectScope, toRaw, watch } from 'vue'
 
 type Confirmation<T> = { revision: number, row: T | undefined }
 type Attempt = { revision: number, removed?: AnyKey[] }
@@ -136,20 +136,6 @@ type DraftRecord = {
     identity?: { order: number, key: AnyKey }
 }
 
-function trackDraft(draft: Ref) {
-    const owner = getCurrentScope()
-    const target = draft.value
-    let edited = false
-    // The editor can pause while another component continues editing the ref.
-    // This one-shot observer belongs to the request, not the editor's lifecycle.
-    const scope = effectScope(true)
-    scope.run(() => watch(draft, () => {
-        edited = true
-    }, { deep: true, flush: 'sync', once: true }))
-    const unchanged = () => !edited && owner?.active !== false && draft.value === target
-    return { stop: () => scope.stop(), unchanged }
-}
-
 // Resetting a form may leave defaults (for example quantity: 1) untouched.
 // A new object remains the unambiguous signal for switching to another record.
 function trackClear(source: object) {
@@ -168,6 +154,36 @@ function trackClear(source: object) {
         }
         return cleared
     }
+}
+
+// Vue can register effects before a throwing accessor interrupts traversal.
+// Dispose the partial registration and skip only the optional observation.
+export function observeDraft(register: () => void, detached = false) {
+    const scope = effectScope(detached)
+    try {
+        scope.run(register)
+        return () => scope.stop()
+    }
+    catch {
+        scope.stop()
+        return undefined
+    }
+}
+
+function trackDraft(draft: Ref) {
+    const target = draft.value
+    const source = target && typeof target === 'object' ? toRaw(target) : draft
+    let cleared: (() => boolean) | undefined
+    let edited = false
+    // An editor can pause while another component continues editing the ref.
+    const stop = observeDraft(() => {
+        cleared = source === draft || Array.isArray(source) ? undefined : trackClear(source)
+        watch(draft, () => {
+            edited = true
+        }, { deep: true, flush: 'sync', once: true })
+    }, true)
+    const unchanged = () => !edited && draft.value === target
+    return stop && { source, cleared, stop, unchanged }
 }
 
 function rememberKey(record: DraftRecord, order: number, key?: AnyKey) {
@@ -192,16 +208,18 @@ export function createDraftOrder<T>() {
         return record?.pending === 0 ? record.identity?.key : undefined
     }
     const begin = (draft: Ref, sync: (data: T[]) => void, reconcile: (key: AnyKey) => boolean) => {
+        const tracking = trackDraft(draft)
+        if (!tracking) {
+            return undefined
+        }
+        const { source, cleared, stop, unchanged } = tracking
         const records = drafts.get(draft) ?? new WeakMap<object, DraftRecord>()
         drafts.set(draft, records)
-        const source = toRaw(draft.value) ?? draft
-        const cleared = source === draft || Array.isArray(source) ? undefined : trackClear(source)
         const record: DraftRecord = records.get(source) ?? { latest: 0, pending: 0 }
         records.set(source, record)
         const order = ++record.latest
         record.pending++
         record.stop?.()
-        const { stop, unchanged } = trackDraft(draft)
         record.stop = stop
         return (data?: T[], createdKey?: AnyKey) => {
             record.pending--

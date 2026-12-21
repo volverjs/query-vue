@@ -53,6 +53,33 @@ describe('isolated response delivery', () => {
         expect((await refresh).isSuccess).toBe(true)
     })
 
+    it('keeps the original response for every reader, including one joining from an item watcher', async () => {
+        const { store, respond } = fixture('watcher-receipt')
+        const first = store.read({}, { keepAlive: true })
+        const joined = store.read({})
+        let late: typeof first | undefined
+        const stop = watch(store.getItemByKey('17'), (row) => {
+            if (row) {
+                stop()
+                row.value = 'local'
+                late = store.read({})
+            }
+        }, { flush: 'sync' })
+        const row = { ...saved }
+        respond[0]({ ok: true, data: [row], metadata: { row } })
+        const owner = await first
+        expect(late).toBeDefined()
+        const readers = [owner, await joined, await late!]
+        for (const result of readers) {
+            expect(result.aborted).toBe(false)
+            expect(result.item).toEqual(saved)
+            expect(result.item).toBe(result.metadata?.row)
+            result.item!.value = 'edited snapshot'
+        }
+        expect(first.item.value?.value).toBe('local')
+        expect(respond).toHaveLength(1)
+    })
+
     it('does not lose an acknowledged create or its draft ID when metadata cannot be copied', async () => {
         const { store, respond } = fixture('copy-create')
         const draft = ref({ id: '', value: 'draft' })

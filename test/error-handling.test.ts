@@ -32,6 +32,32 @@ describe('error handling', () => {
         }
     })
 
+    it.each(['revoked', 'throwing'])('settles a shared read rejected with a %s proxy and permits retry', async (kind) => {
+        const { repository, fail, respond } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `proxy-${kind}`)()
+        const first = read({}, { keepAlive: true })
+        const second = read({})
+        const { proxy, revoke } = Proxy.revocable({}, {
+            getPrototypeOf() {
+                throw new Error('Prototype unavailable')
+            },
+        })
+        if (kind === 'revoked') {
+            revoke()
+        }
+        fail[0](proxy)
+        for (const result of await Promise.all([first, second])) {
+            expect(result.isError).toBe(true)
+            expect(result.error).toBeInstanceOf(Error)
+            expect(result.error?.cause === proxy).toBe(true)
+            expect(result.error).toBe(first.error.value)
+        }
+        expect(first.isLoading.value).toBe(false)
+        const retry = first.execute(true)
+        respond[1]({ ok: true, data: [{ id: '1' }] })
+        expect((await retry).isSuccess).toBe(true)
+    })
+
     it.each(['submit', 'remove'])('preserves a null rejection from %s', async (action) => {
         const { repository, fail } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, `rejected-${action}`)()

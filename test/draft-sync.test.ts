@@ -1,6 +1,6 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { effectScope, h, nextTick, readonly, ref } from 'vue'
+import { effectScope, h, nextTick, readonly, ref, toRaw } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { manualRepository, setupStoreTest } from './utils'
 
@@ -84,6 +84,120 @@ describe('draft ownership', () => {
         await nextTick()
         await nextTick()
         expect(respond).toHaveLength(2)
+        wrapper.unmount()
+    })
+
+    it('observes parent edits while a provider echo is delayed and ignores the stale echo', async () => {
+        const { store, respond } = fixture('parent-handoff')
+        const draft = ref({ ...saved })
+        const echoes: Row[] = []
+        const wrapper = mount({
+            render: () => h(store.SubmitProvider, {
+                'modelValue': draft.value,
+                'onUpdate:modelValue': (value: Row) => echoes.push({ ...value }),
+                'options': { immediate: true, autoExecute: true },
+            }),
+        })
+        respond[0]({ ok: true, data: [{ ...saved, value: 'first' }] })
+        await flushPromises()
+        draft.value.value = 'second'
+        await flushPromises()
+        expect(respond).toHaveLength(2)
+        respond[1]({ ok: true, data: [{ ...saved, value: 'second' }] })
+        await flushPromises()
+        expect(echoes.map(item => item.value)).toEqual(['first', 'second'])
+        draft.value = echoes[1]
+        await flushPromises()
+        draft.value = echoes[0]
+        await flushPromises()
+        expect(respond).toHaveLength(2)
+        draft.value.value = 'third'
+        await flushPromises()
+        expect(respond).toHaveLength(3)
+        respond[2]({ ok: true, data: [draft.value] })
+        await flushPromises()
+        wrapper.unmount()
+    })
+
+    it.each(['creator', 'caller'])('binds a manual save to the creating scope, stopping the %s', async (stopped) => {
+        const { store, respond } = fixture(`scope-${stopped}`)
+        const creator = effectScope()
+        const caller = effectScope()
+        const draft = ref({ ...create })
+        const action = creator.run(() => store.submit(draft, {}, { immediate: false }))!
+        const save = caller.run(() => action.execute())!
+        const scope = stopped === 'creator' ? creator : caller
+        scope.stop()
+        const normalized = { ...saved, value: 'server' }
+        respond[0]({ ok: true, data: [normalized] })
+        expect((await save).isSuccess).toBe(true)
+        expect(draft.value).toEqual(stopped === 'creator' ? create : normalized)
+        creator.stop()
+        caller.stop()
+    })
+
+    it.each(['one', 7, 0])('synchronizes a primitive payload %s with a custom key', async (value) => {
+        const { repository, respond } = manualRepository<string | number>()
+        const store = defineStoreRepository<string | number>(repository, `primitive-${value}`, { keyProperty: item => item })()
+        const draft = ref<string | number>(value)
+        const action = store.submit(draft)
+        respond[0]?.({ ok: true, data: ['confirmed'] })
+        expect((await action).isSuccess).toBe(true)
+        expect(draft.value).toBe('confirmed')
+    })
+
+    it.each(['field', 'symbol'])('does not block a request if draft tracking cannot inspect a %s', async (kind) => {
+        const { store, respond } = fixture(`unreadable-${kind}`)
+        const draft = ref({ ...saved })
+        const field = kind === 'field' ? 'price' : Symbol('price')
+        Object.defineProperty(draft.value, field, {
+            configurable: true,
+            enumerable: true,
+            get() {
+                throw new Error('Unavailable')
+            },
+        })
+        const first = store.submit(draft)
+        respond[0]?.({ ok: true, data: [{ ...saved, value: 'confirmed' }] })
+        expect((await first).isSuccess).toBe(true)
+        expect(draft.value.value).toBe('A')
+        Reflect.deleteProperty(toRaw(draft.value), field)
+        const next = store.submit(draft)
+        respond[1]({ ok: true, data: [{ ...saved, value: 'retry' }] })
+        await next
+        expect(draft.value.value).toBe('retry')
+    })
+
+    it('still sends the initial save if an automatic watcher cannot inspect the draft', async () => {
+        const { store, respond } = fixture('auto-getter')
+        const draft = ref({ ...saved, get optional() {
+            throw new Error('Unavailable')
+        } })
+        const first = store.submit(draft, {}, { autoExecute: true })
+        respond[0]?.({ ok: true, data: [saved] })
+        expect((await first).isSuccess).toBe(true)
+        first.stop()
+    })
+
+    it('follows a replacement prop even if deep observation failed on the first draft', async () => {
+        const { store, respond, repository } = fixture('replacement-after-getter')
+        const modelValue = ref({ ...saved, get optional() {
+            throw new Error('Unavailable')
+        } })
+        let sent: unknown
+        const update = repository.update
+        repository.update = (...args) => {
+            sent = args[0]
+            return update(...args)
+        }
+        const wrapper = mount(store.SubmitProvider, { props: { modelValue: modelValue.value } })
+        const next = { id: '42', value: 'B' }
+        await wrapper.setProps({ modelValue: next })
+        const action = wrapper.vm as unknown as { execute: () => Promise<unknown> }
+        const save = action.execute()
+        respond[0]({ ok: true, data: [next] })
+        await save
+        expect(sent).toEqual(next)
         wrapper.unmount()
     })
 
