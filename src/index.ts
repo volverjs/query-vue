@@ -1,5 +1,6 @@
 import type { Repository, RepositoryHttp } from '@volverjs/data'
 import type { PropType, Raw, Ref } from 'vue'
+import type { Rows } from './publication'
 import type {
     AnyKey,
     GetInnerRaw,
@@ -22,13 +23,15 @@ import {
     markRaw,
     onBeforeUnmount,
     ref,
+    shallowRef,
     toRaw,
     toRefs,
     unref,
     watch,
 } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
-import { createDraftOrder, createItemOrder } from './settlement'
+import { createPublication } from './publication'
+import { createDraftOrder } from './settlement'
 import {
     clone,
     getRandomValues,
@@ -37,6 +40,15 @@ import {
     PendingRequest,
     toAwaitable,
 } from './utilities'
+
+function snapshotQuery<Q extends { data: unknown[], params: ParamMap, metadata: ParamMap, storeHashes: Set<string> }>(query: Q | undefined): Q | undefined {
+    if (!query) {
+        return undefined
+    }
+    const { data, params, metadata, storeHashes } = query
+    // Errors retain their original identity and cause.
+    return { ...query, ...clone({ data, params, metadata }), storeHashes: new Set(storeHashes) }
+}
 
 function requestFailure(reason: unknown) {
     const message = typeof reason === 'string' && reason ? reason : 'Repository request failed'
@@ -130,6 +142,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         // Names can be reused. An action can release only the link it published.
         type QueryOwner = { name: string, link?: StoreRepositoryQuery, stop?: () => void }
+        const publication = createPublication(storeItems, storeHashes)
+        const _currentHash = publication.current
+        const beginDraft = createDraftOrder<TResponse>()
+        const groups = new WeakMap<Set<string>, symbol>()
         const pendingLinks = new Map<string, { owner: QueryOwner, query: StoreRepositoryQuery }>()
         const _linkedHashes = (name: string) =>
             (pendingLinks.get(name)?.query ?? storeQueries.value.get(name))?.storeHashes
@@ -137,6 +153,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // A synchronous watcher can append a page before the first link is visible.
             const previous = _linkedHashes(owner.name)
             const hashes = new Set(group ? previous : undefined).add(hashKey)
+            // Names and page keys can both be reused after reset. Only pages of
+            // the same uninterrupted group may appear in an awaited result.
+            if (group) {
+                const prior = previous?.size ? groups.get(toRaw(previous)) : undefined
+                groups.set(hashes, prior ?? Symbol('page group'))
+            }
             return {
                 owner,
                 hashKey,
@@ -158,6 +180,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             pendingLinks.set(queryName, link)
             try {
                 if (next) {
+                    publication.retireRead(_currentHash(hashKey))
                     storeHashes.value.set(hashKey, next)
                 }
                 else {
@@ -185,84 +208,29 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             storeQueries.value.set(queryName, query)
         }
 
-        const _currentHash = (hashKey: string) => toRaw(storeHashes.value.get(hashKey))
-
-        const itemOrder = createItemOrder<TResponse>()
-        const beginDraft = createDraftOrder<TResponse>()
-        // Item and draft watchers can sweep before the hash publishes its new keys.
-        const pendingKeys = new WeakMap<StoreRepositoryHash, unknown[]>()
-        type PreviousRows = Map<unknown, TResponse | undefined>
-        const previousRows = new WeakMap<StoreRepositoryHash, PreviousRows>()
-
-        const _cacheRow = (owner: StoreRepositoryHash, key: AnyKey, item: TResponse) => {
-            const newer = itemOrder.newer(owner, key)
-            if (newer) {
-                // A sweep may have removed the newer row. A confirmed deletion, on
-                // the other hand, must not be undone by this older response.
-                if (newer.row !== undefined && !storeItems.value.has(key)) {
-                    storeItems.value.set(key, newer.row)
-                }
-                return
-            }
-            const previous = previousRows.get(owner)
-            if (!previous) {
-                itemOrder.claim(owner, key, item)
-            }
-            else if (!previous.has(key)) {
-                previous.set(key, storeItems.value.get(key))
-            }
-            storeItems.value.set(key, item)
-        }
-
-        const _cacheRows = (hashKey: string, owner: StoreRepositoryHash, data: TResponse[]) => {
-            const keys: unknown[] = []
-            pendingKeys.set(owner, keys)
-            if (owner.action === StoreRepositoryAction.read) {
-                previousRows.set(owner, new Map())
-            }
-            for (const item of data) {
-                const key = _getKeyValue(item)
-                if (_currentHash(hashKey) !== owner) {
-                    break
-                }
-                if (_checkKeyValue(key)) {
-                    keys.push(key)
-                    _cacheRow(owner, key, item)
-                }
-            }
-            return keys
-        }
-
-        const _finishPublication = (owner: StoreRepositoryHash) => {
-            pendingKeys.delete(owner)
-            previousRows.delete(owner)
-            itemOrder.finish(owner)
-        }
-
-        type HashUpdate = Partial<StoreRepositoryHash<TResponse>> & {
+        type HashUpdate = Partial<Omit<StoreRepositoryHash<TResponse>, 'keys'>> & {
             owner?: QueryOwner
+            keys?: AnyKey[]
         }
         const _prepareHash = (
-            hashKey: string,
             current: StoreRepositoryHash | undefined,
             {
                 owner,
                 data,
+                keys,
                 timestamp,
                 params,
                 metadata,
                 directory,
                 status,
                 error,
-                action,
+                action = current?.action ?? StoreRepositoryAction.read,
                 abort,
                 promise,
             }: HashUpdate,
         ) => {
             const isDirectory = directory ?? current?.directory ?? false
-            const keys = current && data && !isDirectory
-                ? _cacheRows(hashKey, current, data)
-                : current?.keys
+            const saved = status === StoreRepositoryStatus.success && action !== StoreRepositoryAction.read
             const subscribers = current?.storeQueries ?? new Set<string>()
             const storeHash: StoreRepositoryHash = {
                 storeQueries: owner && !subscribers.has(owner.name)
@@ -270,11 +238,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     : subscribers,
                 timestamp: timestamp ?? Date.now(),
                 params: params ?? current?.params ?? {},
-                metadata: metadata ?? current?.metadata,
+                metadata: saved ? metadata : metadata ?? current?.metadata,
                 status: status ?? current?.status ?? StoreRepositoryStatus.idle,
-                action: action ?? current?.action ?? StoreRepositoryAction.read,
+                action,
                 directory: isDirectory,
-                keys,
+                keys: keys ?? current?.keys,
                 data: isDirectory ? data ?? current?.data : undefined,
                 abort,
                 error,
@@ -283,9 +251,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return storeHash
         }
 
-        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }, previous?: PreviousRows) => {
+        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }, committed = false) => {
             for (const key of source.keys ?? []) {
-                const row = previous?.has(key) ? previous.get(key) : storeItems.value.get(key)
+                const row = committed ? publication.committed(key) : storeItems.value.get(key)
                 if (row !== undefined) {
                     rows.push(row)
                 }
@@ -303,60 +271,41 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         const _cachedRows = (hash: StoreRepositoryHash | undefined) => {
             const data: TResponse[] = []
             if (hash) {
-                _appendRows(data, hash as StoreRepositoryHash<TResponse>, previousRows.get(hash))
+                _appendRows(data, hash as StoreRepositoryHash<TResponse>, true)
             }
             return { data, metadata: hash?.metadata }
         }
-        const _referencedKeys = () => {
-            const referenced = new Set<unknown>()
-            for (const hash of storeHashes.value.values()) {
-                hash.keys?.forEach(key => referenced.add(key))
-                pendingKeys.get(toRaw(hash))?.forEach(key => referenced.add(key))
+        const _prepareRows = (owner: StoreRepositoryHash, data?: TResponse[]): Rows<TResponse> | undefined => {
+            if (owner.directory || !data) {
+                return undefined
             }
-            return referenced
+            const keys = data.map(_getKeyValue)
+            if (!keys.every(_checkKeyValue)) {
+                const method = owner.action === StoreRepositoryAction.read ? 'read' : 'submit'
+                throw new Error(`${method}: response must contain a ${keyPropertyName} property`)
+            }
+            return { keys, data }
         }
-        const _restoreRows = (owner: StoreRepositoryHash) => {
-            const previous = previousRows.get(owner)
-            if (!previous?.size) {
-                return
-            }
-            // Other pages can still refer to a key deleted since their last read.
-            // Unreferenced keys follow the normal idle cleanup policy.
-            const referenced = _referencedKeys()
-            for (const [key, row] of previous) {
-                if (row === undefined && referenced.has(key)) {
-                    storeItems.value.delete(key)
-                }
-                else if (row !== undefined && storeItems.value.has(key)) {
-                    storeItems.value.set(key, row)
-                }
-            }
-        }
+        // Validation and result construction cannot notify watchers. Only the
+        // publication step may touch the shared row cache and terminal status.
         const _prepareResult = (
             hashKey: string,
             owner: StoreRepositoryHash,
             result: ActionResult,
             fallback: ReturnType<typeof _cachedRows>,
         ) => {
-            if (_currentHash(hashKey) === owner) {
-                const hash = _prepareHash(hashKey, owner, result)
-                if (_currentHash(hashKey) === owner) {
-                    // A newer operation on another hash may own the normalized row.
-                    // The awaited result still describes this response, not the live cache.
-                    const rows = result.data ? { data: result.data, metadata: hash.metadata } : _cachedRows(hash)
-                    return { hash, result: { ...result, ...rows } }
-                }
-                _restoreRows(owner)
+            const rows = _prepareRows(owner, result.data)
+            const hash = _currentHash(hashKey) === owner
+                ? _prepareHash(owner, { ...result, keys: rows?.keys })
+                : undefined
+            if (result.data) {
+                const metadata = owner.action === StoreRepositoryAction.read
+                    ? result.metadata ?? fallback.metadata
+                    : result.metadata
+                return { hash, rows, result: { ...result, metadata } }
             }
-            // A displaced refresh must not read its successor's rows or metadata.
-            return {
-                hash: undefined,
-                result: {
-                    ...result,
-                    data: result.data ?? fallback.data,
-                    metadata: result.metadata ?? fallback.metadata,
-                },
-            }
+            const cached = hash ? _cachedRows(hash) : fallback
+            return { hash, rows, result: { ...result, ...cached } }
         }
 
         type Settlement = ReturnType<typeof _prepareResult>
@@ -370,30 +319,17 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             hashKey: string,
             owner: StoreRepositoryHash,
             listeners: Set<ReadListener>,
-            settlement?: Settlement,
+            { hash, rows, result }: Settlement,
         ) => {
-            // Publishing the terminal status can synchronously reset or relink
-            // a named query. Its callers need their snapshots before that happens.
-            const snapshot = settlement && {
-                ...settlement.result,
-                hashKey,
-                params: owner.params,
-                directory: owner.directory,
-                timestamp: settlement.hash?.timestamp ?? Date.now(),
-            }
-            try {
+            const snapshot = result.status === StoreRepositoryStatus.idle
+                ? undefined
+                : { ...result, hashKey, params: owner.params, directory: owner.directory, timestamp: hash?.timestamp ?? Date.now() }
+            publication.read(hashKey, owner, hash, rows, () => {
                 for (const capture of listeners) {
                     capture(snapshot)
                 }
-            }
-            finally {
                 listeners.clear()
-                if (settlement?.hash && _currentHash(hashKey) === owner) {
-                    // Only a published page can supersede an earlier confirmed mutation.
-                    pendingKeys.get(owner)?.forEach(key => itemOrder.claim(owner, key, storeItems.value.get(key)))
-                    storeHashes.value.set(hashKey, settlement.hash)
-                }
-            }
+            })
         }
         const _completeRead = async (
             hashKey: string,
@@ -402,44 +338,26 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             listeners: Set<ReadListener>,
             fallback: ReturnType<typeof _cachedRows>,
         ) => {
-            let settlement: Settlement | undefined
+            let settlement: Settlement
             try {
                 const { data, metadata, aborted } = await promise
-                if (aborted) {
-                    if (_currentHash(hashKey) === owner) {
-                        storeHashes.value.set(hashKey, _prepareHash(hashKey, owner, { status: StoreRepositoryStatus.idle }))
-                    }
-                    return
-                }
-                if (!data) {
+                if (!aborted && !data) {
                     throw new Error('read: empty response is not allowed')
                 }
-                if (!owner.directory && !data.every(item => _checkKeyValue(_getKeyValue(item)))) {
-                    throw new Error(`read: response must contain a ${keyPropertyName} property`)
-                }
-                settlement = _prepareResult(hashKey, owner, {
-                    status: StoreRepositoryStatus.success,
-                    data,
-                    metadata,
-                }, fallback)
+                const result = aborted
+                    ? { status: StoreRepositoryStatus.idle }
+                    : { status: StoreRepositoryStatus.success, data, metadata }
+                settlement = _prepareResult(hashKey, owner, result, fallback)
             }
             catch (error) {
                 settlement = _prepareResult(hashKey, owner, requestFailure(error), fallback)
             }
-            finally {
-                try {
-                    _publishRead(hashKey, owner, listeners, settlement)
-                }
-                finally {
-                    _finishPublication(owner)
-                }
-            }
+            _publishRead(hashKey, owner, listeners, settlement)
         }
 
         const _beginRead = (hashKey: string, loading: StoreRepositoryHash, promise: ReadPromise): ReadCompletion => {
             const listeners = new Set<ReadListener>()
-            const fallback = _cachedRows(_currentHash(hashKey))
-            itemOrder.begin(loading)
+            const fallback = _cachedRows(loading)
             return {
                 listeners,
                 done: _completeRead(hashKey, loading, promise, listeners, fallback),
@@ -528,13 +446,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
             storeHashes.value.forEach((item, key) => {
                 if (item.storeQueries.size === 0 && !retained.has(key)) {
+                    publication.retireRead(item)
                     storeHashes.value.delete(key)
                 }
             })
         }
 
         const _cleanUpItems = () => {
-            const referencedKeys = _referencedKeys()
+            const referencedKeys = publication.referencedKeys()
             storeItems.value.forEach((_item, key) => {
                 if (!referencedKeys.has(key)) {
                     storeItems.value.delete(key)
@@ -693,9 +612,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (!data) {
                 throw new Error('submit: empty response is not allowed')
             }
-            if (!data.every(item => _checkKeyValue(_getKeyValue(item)))) {
-                throw new Error(`submit: response must contain a ${keyPropertyName} property`)
-            }
             return { status: StoreRepositoryStatus.success, data, metadata }
         }
 
@@ -708,54 +624,22 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             enabled: boolean,
         ) => ({
             aborted: result.status === StoreRepositoryStatus.idle,
-            query: _queryByName(name, {
+            query: snapshotQuery(_queryByName(name, {
                 ...result,
                 hashKey,
                 params,
                 timestamp,
                 directory: false,
                 query: { enabled, storeHashes: new Set([hashKey]) },
-            }).value,
+            }).value),
         })
 
-        const _applyDisplacedRows = (loading: StoreRepositoryHash, data: TResponse[]) => {
-            // A delete can leave a live page pointing to a missing row. A synchronous
-            // watcher can also sweep that page between rows of a bulk response.
-            const referenced = computed(_referencedKeys)
-            for (const item of data) {
-                const key = _getKeyValue(item)
-                if (itemOrder.claim(loading, key, item) && (storeItems.value.has(key) || referenced.value.has(key))) {
-                    storeItems.value.set(key, item)
-                }
-            }
-        }
-
-        const _updateMutationItems = (hashKey: string, loading: StoreRepositoryHash, result: ActionResult) => {
-            if (result.status !== StoreRepositoryStatus.success) {
-                return
-            }
-            if (loading.action === StoreRepositoryAction.remove) {
-                const keys = loading.params[keyPropertyName]
-                for (const key of Array.isArray(keys) ? keys : [keys]) {
-                    if (itemOrder.claim(loading, key, undefined)) {
-                        storeItems.value.delete(key)
-                    }
-                }
-                return
-            }
-            if (result.data && _currentHash(hashKey) !== loading) {
-                _applyDisplacedRows(loading, result.data)
-            }
-        }
-
-        const _publishMutation = (name: string, hashKey: string, loading: StoreRepositoryHash, { hash, result }: Settlement) => {
-            // A terminal watcher can start a successor or reset this name synchronously.
+        const _publishMutation = (name: string, hashKey: string, loading: StoreRepositoryHash, { hash, rows, result }: Settlement) => {
             const current = storeQueries.value.get(name)
             const enabled = !!current?.enabled && current.storeHashes.has(hashKey)
             const snapshot = _mutationSnapshot(name, hashKey, loading.params, result, hash?.timestamp ?? Date.now(), enabled)
-            if (hash && _currentHash(hashKey) === loading) {
-                storeHashes.value.set(hashKey, hash)
-            }
+            const removed = loading.action === StoreRepositoryAction.remove && result.status === StoreRepositoryStatus.success
+            publication.mutation(hashKey, loading, hash, rows, removed ? loading.params[keyPropertyName] : undefined)
             return snapshot
         }
 
@@ -773,51 +657,44 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     lease.release()
                     lease = undefined
                 }
-                const input = { owner, params, action }
-                let request: MutationRequest
-                try {
-                    request = send()
-                }
-                catch (error) {
-                    finishDraft?.()
-                    const hash = _prepareHash(hashKey, _currentHash(hashKey), {
-                        ...input,
-                        ...requestFailure(error),
-                    })
-                    const result = { status: hash.status, error: hash.error, ..._cachedRows(hash) }
-                    const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash.timestamp, true)
-                    _linkQuery(_prepareLink(owner, hashKey), hash)
-                    return snapshot
-                }
-                const { abort, responsePromise } = request
-                const own = new PendingRequest(abort).lease(hashKey)
-                lease = own
-                const loading = _prepareHash(hashKey, _currentHash(hashKey), {
-                    ...input,
-                    status: StoreRepositoryStatus.loading,
-                    abort,
-                    promise: responsePromise,
-                })
+                const current = _currentHash(hashKey)
+                const loading = _prepareHash(current, { owner, params, action, status: StoreRepositoryStatus.loading })
                 const fallback = _cachedRows(loading)
-                itemOrder.begin(loading)
+                // Repository adapters may synchronously start another operation.
+                publication.begin(loading)
+                let own: RequestLease | undefined
                 try {
-                    _linkQuery(_prepareLink(owner, hashKey), loading)
                     let settlement: Settlement
                     try {
+                        const { abort, responsePromise } = send()
+                        own = new PendingRequest(abort).lease(hashKey)
+                        if (_currentHash(hashKey) === current) {
+                            lease = own
+                            Object.assign(loading, { abort, promise: responsePromise })
+                            _linkQuery(_prepareLink(owner, hashKey), loading)
+                        }
                         const result = _mutationResult(action, await responsePromise)
                         settlement = _prepareResult(hashKey, loading, result, fallback)
-                        _updateMutationItems(hashKey, loading, result)
-                        const created = action === StoreRepositoryAction.create && result.data?.length === 1
-                        finishDraft?.(result.data, created ? _getKeyValue(result.data?.[0]) : undefined)
                     }
                     catch (error) {
-                        finishDraft?.()
+                        if (!own && _currentHash(hashKey) === current) {
+                            const hash = _prepareHash(loading, requestFailure(error))
+                            const result = { status: hash.status, error: hash.error, ...fallback }
+                            const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash.timestamp, true)
+                            _linkQuery(_prepareLink(owner, hashKey), hash)
+                            finishDraft?.()
+                            return snapshot
+                        }
                         settlement = _prepareResult(hashKey, loading, requestFailure(error), fallback)
                     }
-                    return _publishMutation(owner.name, hashKey, loading, settlement)
+                    const snapshot = _publishMutation(owner.name, hashKey, loading, settlement)
+                    const { rows } = settlement
+                    const created = action === StoreRepositoryAction.create && rows?.keys.length === 1
+                    finishDraft?.(rows?.data, created ? rows.keys[0] : undefined)
+                    return snapshot
                 }
                 finally {
-                    _finishPublication(loading)
+                    publication.finish(loading)
                     if (lease === own) {
                         lease = undefined
                     }
@@ -837,9 +714,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const { owner, cleanup, release } = _createOwner(options.name, options.keepAlive)
             const storeQuery = getQueryByName(owner.name)
             const executeReturn = (aborted = false, snapshot?: QuerySnapshot) => {
-                const query = snapshot ? _queryByName(owner.name, snapshot).value : storeQuery.value
+                const query = snapshotQuery(snapshot ? _queryByName(owner.name, snapshot).value : storeQuery.value)
                 return {
-                    query: query && { ...query, storeHashes: new Set(query.storeHashes) },
+                    query,
                     data: query?.data ?? [],
                     item: query?.data?.[0],
                     metadata: query?.metadata,
@@ -878,7 +755,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                 })
             }
-            const settledSnapshot = async (completion: ReadCompletion, own?: RequestLease) => {
+            const snapshotLink = (hashKey: string, group?: symbol) => {
+                const current = storeQueries.value.get(owner.name)
+                const linked = current && current.storeHashes.has(hashKey) ? current : undefined
+                if (linked && group && groups.get(toRaw(linked.storeHashes)) === group) {
+                    return linked
+                }
+                return { enabled: linked?.enabled ?? false, storeHashes: new Set([hashKey]) }
+            }
+            const settledSnapshot = async (completion: ReadCompletion, own?: RequestLease, loading?: StoreRepositoryHash) => {
+                const { hashKey } = completion.cancelled
+                const link = _prepareLink(owner, hashKey, options.group)
+                const group = groups.get(link.query.storeHashes)
                 let snapshot: ReturnType<typeof executeReturn> | undefined
                 completion.listeners.add((result) => {
                     if (own) {
@@ -886,8 +774,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     }
                     snapshot = !result || own?.released
                         ? executeReturn(true, completion.cancelled)
-                        : executeReturn(false, result)
+                        : executeReturn(false, { ...result, query: snapshotLink(hashKey, group) })
                 })
+                _linkQuery(link, loading)
                 await completion.done
                 return snapshot ?? executeReturn(true, completion.cancelled)
             }
@@ -925,7 +814,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     newParams = params ?? {}
                 }
                 newParams = unref(newParams)
-                newParams = { ...defaultParameters, ...newParams }
+                newParams = clone({ ...defaultParameters, ...newParams })
                 // reset query
                 if (
                     options?.resetWhen
@@ -981,10 +870,16 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         }
                         leases.add(own)
                     }
-                    _linkQuery(_prepareLink(owner, hashKey, options.group))
                     return settledSnapshot(pending, own)
                 }
                 const repositoryReadOptions = newRepositoryOptions ?? unref(repositoryOptions)
+                const loading = _prepareHash(current, {
+                    owner,
+                    params: newParams,
+                    directory: options.directory,
+                    status: StoreRepositoryStatus.loading,
+                })
+                publication.begin(loading)
                 let request: ReturnType<typeof repository.read>
                 try {
                     request = repository.read(newParams, {
@@ -995,12 +890,12 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     })
                 }
                 catch (error) {
-                    return immediateSnapshot(hashKey, _prepareHash(hashKey, _currentHash(hashKey), {
-                        owner,
-                        params: newParams,
-                        directory: options.directory,
-                        ...requestFailure(error),
-                    }))
+                    publication.finish(loading)
+                    const hash = _prepareHash(loading, requestFailure(error))
+                    if (_currentHash(hashKey) !== current) {
+                        return executeReturn(false, { ...hash as StoreRepositoryHash<TResponse>, hashKey, query: snapshotLink(hashKey) })
+                    }
+                    return immediateSnapshot(hashKey, hash)
                 }
                 const { responsePromise, abort } = request
                 // a repository may hand back a request in flight for the same
@@ -1019,22 +914,17 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 leases.add(own)
                 if (responsePromise === inFlight && pending) {
-                    _linkQuery(_prepareLink(owner, hashKey, options.group))
+                    publication.finish(loading)
                     return settledSnapshot(pending, own)
                 }
-                const loading = _prepareHash(hashKey, _currentHash(hashKey), {
-                    owner,
-                    params: newParams,
-                    directory: options?.directory,
-                    status: StoreRepositoryStatus.loading,
-                    abort,
-                    promise: responsePromise,
-                })
-                // A synchronous watcher can join as soon as the loading entry is visible.
+                Object.assign(loading, { abort, promise: responsePromise })
                 const completion = _beginRead(hashKey, loading, responsePromise)
+                if (_currentHash(hashKey) !== current) {
+                    publication.retireRead(loading)
+                    return settledSnapshot(completion, own)
+                }
                 readCompletions.set(loading, completion)
-                _linkQuery(_prepareLink(owner, hashKey, options.group), loading)
-                return settledSnapshot(completion, own)
+                return settledSnapshot(completion, own, loading)
             }
             const { stop, ignoreUpdates, execution } = initAutoExecuteReadHandlers(
                 params,
@@ -1129,7 +1019,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const { owner, cleanup, release } = _createOwner(options.name, options.keepAlive)
             const storeQuery = getQueryByName(owner.name)
 
-            const executeReturn = (aborted = false, query = storeQuery.value) => ({
+            const executeReturn = (aborted = false, query = snapshotQuery(storeQuery.value)) => ({
                 query,
                 data: query?.data ?? [],
                 item: query?.data?.[0],
@@ -1141,27 +1031,51 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 aborted,
             })
             const mutate = _createMutation(owner)
-            const reconcileKey = (key: AnyKey) => {
-                // A custom getter or an array provides no unambiguous writable ID field.
-                const draft = unref(payload)
-                if (!draft || typeof draft !== 'object' || Array.isArray(draft) || typeof keyProperty === 'function') {
-                    return
-                }
-                const field = typeof keyProperty === 'object' ? keyProperty.name : keyProperty
-                if (!_checkKeyValue(_getKeyValue(draft))) {
-                    // eslint-disable-next-line ts/no-use-before-define
-                    ignoreUpdates(() => Reflect.set(draft, field, key))
-                }
-            }
-            const syncPayload = (data: TResponse[]) => {
-                if (isRef(payload) && !options.disablePayloadSync) {
+            const writePayload = (value: TRequest | TRequest[] | undefined) => {
+                if (isRef(payload)) {
+                    // SubmitProvider emits update:modelValue through the ref setter.
                     // eslint-disable-next-line ts/no-use-before-define
                     ignoreUpdates(() => {
-                        payload.value = Array.isArray(payload.value)
-                            ? clone<TRequest[]>(data as unknown as TRequest[])
-                            : clone<TRequest>(data[0] as unknown as TRequest)
+                        payload.value = value
                     })
                 }
+            }
+            const reconcileKey = (key: AnyKey) => {
+                // A getter's name is a request parameter, not a writable path.
+                if (!isRef(payload) || typeof keyProperty === 'function' || typeof keyProperty === 'object') {
+                    return
+                }
+                const draft = payload.value
+                if (!draft || typeof draft !== 'object' || Array.isArray(draft) || _checkKeyValue(_getKeyValue(draft))) {
+                    return
+                }
+                const empty = Object.values(draft).every(value => value == null || value === '' || (Array.isArray(value) && !value.length))
+                if (!empty) {
+                    writePayload({ ...draft, [keyProperty]: key })
+                }
+            }
+            const trackSubmission = (data: TRequest | TRequest[]) => {
+                if (!isRef(payload) || options.disablePayloadSync) {
+                    return undefined
+                }
+                const draft = payload.value
+                if (!draft || typeof draft !== 'object') {
+                    return undefined
+                }
+                if (toRaw(data) !== toRaw(draft)) {
+                    if (Array.isArray(data) || Array.isArray(draft)) {
+                        return undefined
+                    }
+                    const key = _getKeyValue(data)
+                    if (!_checkKeyValue(key) || key !== _getKeyValue(draft)) {
+                        return undefined
+                    }
+                }
+                const sync = (rows: TResponse[]) => {
+                    const value = Array.isArray(draft) ? rows : rows[0]
+                    writePayload(clone(value) as unknown as TRequest | TRequest[])
+                }
+                return beginDraft(payload, draft, sync, reconcileKey)
             }
 
             // execute function
@@ -1187,7 +1101,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 ) {
                     newParams[keyPropertyName] = _getKeyValue(newData)
                 }
-                newParams = { ...defaultParameters, ...newParams }
+                newParams = clone({ ...defaultParameters, ...newParams })
 
                 // action
                 const optionsAction = unref(
@@ -1212,9 +1126,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const send = () => action === StoreRepositoryAction.update
                     ? repository.update(newData, newParams, repositorySubmitOptions)
                     : repository.create(newData, newParams, repositorySubmitOptions)
-                const finishDraft = isRef(payload) && !options.disablePayloadSync
-                    ? beginDraft(payload, newData, syncPayload, reconcileKey)
-                    : undefined
+                const finishDraft = trackSubmission(newData)
                 const { aborted, query } = await mutate(action, newParams, send, finishDraft)
                 return executeReturn(aborted, query)
             }
@@ -1274,15 +1186,30 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 emits: ['update:modelValue'],
                 setup(props, { slots, expose, emit }) {
                     const { modelValue, params, options } = toRefs(props)
+                    const model = shallowRef(modelValue.value)
+                    let emitted: { value: unknown } | undefined
                     const localItem = computed({
-                        get: () => modelValue.value,
+                        get: () => model.value,
                         set: (value) => {
+                            emitted = { value: toRaw(value) }
                             emit('update:modelValue', value)
                         },
                     }) as Ref<TRequest | TRequest[] | undefined>
-                    // not thenable: an async function returning the component
-                    // instance would resolve to the snapshot instead
                     const { then: _then, ...toExpose } = submit(localItem, params, options.value)
+                    // The parent echoes v-model in a later render, outside the
+                    // original ignoreUpdates call. Only suppress that exact echo.
+                    watch(modelValue, (value) => {
+                        const echo = emitted && emitted.value === toRaw(value)
+                        emitted = undefined
+                        if (echo) {
+                            toExpose.ignoreUpdates(() => {
+                                model.value = value
+                            })
+                        }
+                        else {
+                            model.value = value
+                        }
+                    }, { flush: 'sync' })
                     expose(toExpose)
                     onBeforeUnmount(() => {
                         toExpose.cleanup()
@@ -1323,7 +1250,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         ) => {
             const { owner, cleanup, release } = _createOwner(name, keepAlive)
             const storeQuery = getQueryByName(owner.name)
-            const executeReturn = (aborted = false, query = storeQuery.value) => ({
+            const executeReturn = (aborted = false, query = snapshotQuery(storeQuery.value)) => ({
                 query,
                 metadata: query?.metadata,
                 errors: query?.errors ?? [],
@@ -1339,8 +1266,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 newParams?: ParamMap,
                 newRepositoryOptions?: Parameters<typeof repository.remove>[1],
             ) => {
-                newParams = newParams ?? (params ? { ...unref(params) } : {})
-                newParams = { ...defaultParameters, ...newParams }
+                newParams = clone({ ...defaultParameters, ...newParams ?? unref(params) })
                 const repositoryRemoveOptions = newRepositoryOptions ?? unref(repositoryOptions)
                 const { aborted, query } = await mutate(
                     StoreRepositoryAction.remove,

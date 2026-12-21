@@ -1,6 +1,6 @@
 import type { Ref } from 'vue'
 import type { AnyKey, StoreRepositoryHash } from './types'
-import { getCurrentScope, watch } from 'vue'
+import { effectScope, getCurrentScope, toRaw, watch } from 'vue'
 
 type Confirmation<T> = { revision: number, row: T | undefined }
 
@@ -56,69 +56,68 @@ export function createItemOrder<T>() {
         }
         return true
     }
-    return { begin, finish, newer, claim }
+    return { begin, finish, newer, claim, has: (key: unknown) => confirmed.has(key) }
 }
 
 type DraftBatch = {
     latest: number
     pending: number
     stop?: () => void
-    identity?: { order: number, source: unknown, key: AnyKey }
+    identities: WeakMap<object, { order: number, key: AnyKey, reconcile: (key: AnyKey) => void }>
 }
 
 function trackDraft(draft: Ref) {
-    const scope = getCurrentScope()
+    const owner = getCurrentScope()
     const target = draft.value
     let edited = false
-    const stop = watch(draft, () => {
+    // The editor can pause while another component continues editing the ref.
+    // This one-shot observer belongs to the request, not the editor's lifecycle.
+    const scope = effectScope(true)
+    scope.run(() => watch(draft, () => {
         edited = true
-    }, { deep: true, flush: 'sync', once: true })
-    // Once the scope stops, Vue can no longer report edits made by another editor.
-    const unchanged = () => !edited && scope?.active !== false && draft.value === target
-    return { stop, unchanged }
+    }, { deep: true, flush: 'sync', once: true }))
+    const unchanged = () => !edited && owner?.active !== false && draft.value === target
+    return { stop: () => scope.stop(), unchanged }
 }
 
-// A server-assigned key belongs to the submitted object, not to every object
-// that might later occupy its ref. Never merge an older response body into edits.
+function restoreIdentity(batch: DraftBatch, draft: Ref) {
+    const identity = batch.identities.get(toRaw(draft.value))
+    if (identity) {
+        identity.reconcile(identity.key)
+    }
+}
+
+// Response bodies compete for the ref, but generated IDs belong to individual
+// records. A form may switch from A to B and back while both are being saved.
 export function createDraftOrder<T>() {
     const batches = new WeakMap<Ref, DraftBatch>()
-    return (draft: Ref, source: unknown, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void) => {
-        const batch: DraftBatch = batches.get(draft) ?? { latest: 0, pending: 0 }
+    return (draft: Ref, source: object, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void) => {
+        const batch: DraftBatch = batches.get(draft) ?? { latest: 0, pending: 0, identities: new WeakMap() }
         batches.set(draft, batch)
+        const record = toRaw(source)
         const order = ++batch.latest
         batch.pending++
         batch.stop?.()
         const { stop, unchanged } = trackDraft(draft)
         batch.stop = stop
         return (data?: T[], createdKey?: AnyKey) => {
-            if (batches.get(draft) !== batch) {
-                return
-            }
             batch.pending--
-            if (order === batch.latest) {
-                batch.stop?.()
+            const latest = order === batch.latest
+            if (latest) {
+                stop()
                 batch.stop = undefined
             }
-            if (order === batch.latest && data) {
+            if (!batch.pending) {
                 batches.delete(draft)
-                if (unchanged()) {
-                    sync(data)
-                }
-                else if (createdKey !== undefined && draft.value === source) {
-                    reconcile(createdKey)
-                }
-                return
             }
-            if (createdKey !== undefined && order > (batch.identity?.order ?? 0)) {
-                batch.identity = { order, source, key: createdKey }
+            if (createdKey !== undefined && order > (batch.identities.get(record)?.order ?? 0)) {
+                batch.identities.set(record, { order, key: createdKey, reconcile })
             }
-            if (batch.pending > 0) {
-                return
+            if (latest && data && unchanged()) {
+                sync(data)
             }
-            batches.delete(draft)
-            const identity = batch.identity
-            if (identity && draft.value === identity.source) {
-                reconcile(identity.key)
+            else if (!batch.pending || (latest && data && toRaw(draft.value) === record)) {
+                restoreIdentity(batch, draft)
             }
         }
     }

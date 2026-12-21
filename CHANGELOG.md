@@ -9,8 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A slow read no longer brings back stale or deleted rows after cache cleanup. Its caller still receives the requested response, while the live query reflects the newest successful operation on each item.
-- A save response no longer replaces an edited, cleared or switched draft. For an edited create, synchronization can fill the missing ID without overwriting unsent fields.
+- A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads and discarded pages no longer retain unrelated rows for ordering.
+- Each awaited result has its own rows, parameters and metadata. Editing the result does not mutate the live cache. Reusing a query name after a reset no longer mixes pages from different groups.
+- A pending DELETE keeps its original selection when a reactive array changes. A successful save no longer inherits metadata from a previous write.
+- A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
+- `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
 - Stopping a `read()` or `submit()` watcher now prevents queued automatic requests from starting. Requests already in flight are unaffected.
 - If a repository throws or rejects with a non-`Error` value, `read()`, `submit()` and `remove()` now expose an `Error` with the original value in `cause`. Existing errors retain their identity.
 - When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.

@@ -105,9 +105,15 @@ By default, `submit()` writes the successful response back to the payload ref. T
 `SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
 
 In the unreleased runtime, a response cannot replace a draft after a reactive edit,
-a change of record or disposal of the submitting scope. A create can still fill a missing
-ID on the original single object if it has a writable key field. For arrays, getter-only
-keys or a different draft, use the data returned by the successful call.
+a change of record or disposal of the submitting scope. `execute(otherRecord)` does not
+write an unrelated response into the bound draft. A create can still fill a missing ID
+on the same edited record. `SubmitProvider` emits that change through `update:modelValue`.
+
+ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
+is a request parameter, not a writable field. For getters and arrays, use the successful
+call's returned data. Replace the ref's value to start a new record. Clearing all fields
+in place suppresses ID recovery, but reusing that object for new edits before the response
+arrives cannot be distinguished from editing the original record.
 
 ```ts
 const draft = ref<User>({ username: 'ada' })
