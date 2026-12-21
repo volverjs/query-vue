@@ -194,6 +194,53 @@ describe('isolated response delivery', () => {
         order.finish(deletion)
     })
 
+    it.each([true, false])('detaches writable sealed fields (enumerable: %s)', async (enumerable) => {
+        class SealedRow {
+            id = '17'
+            tags: string[]
+
+            constructor(tags: string[]) {
+                this.tags = tags
+                Object.defineProperty(this, 'tags', { enumerable })
+                Object.seal(this)
+            }
+
+            clone(): SealedRow {
+                return new SealedRow(this.tags)
+            }
+        }
+        const { repository, respond } = manualRepository<SealedRow>()
+        const store = defineStoreRepository<SealedRow>(repository, `sealed-${enumerable}`)()
+        const first = store.read({}, live)
+        respond[0]({ ok: true, data: [new SealedRow(['server'])] })
+        const { item } = await first
+        item!.tags.push('local')
+        expect(Object.isSealed(item)).toBe(true)
+        expect(Object.getOwnPropertyDescriptor(item, 'tags')).toMatchObject({ enumerable, configurable: false, writable: true })
+        expect(first.item.value?.tags).toEqual(['server'])
+    })
+
+    it('keeps a copied configurable accessor writable', async () => {
+        class RecordWithAccessor {
+            id = '17'
+            value = 'original'
+
+            clone(): RecordWithAccessor {
+                return Object.defineProperty(new RecordWithAccessor(), 'value', {
+                    enumerable: true,
+                    configurable: true,
+                    get: () => this.value,
+                })
+            }
+        }
+        const { store, respond } = fixture('clone-accessor')
+        const first = store.read({}, live)
+        respond[0]({ ok: true, data: [new RecordWithAccessor()] })
+        const { item } = await first
+        item!.value = 'local'
+        expect(first.item.value?.value).toBe('original')
+    })
+
     it('preserves a custom class with private state instead of constructing a broken instance', async () => {
         class Price {
             #amount = 17

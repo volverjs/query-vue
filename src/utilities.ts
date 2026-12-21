@@ -306,14 +306,18 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
             return
         }
         cancel()
+        const ticket = generation
+        const current = () => generation === ticket
+        // A non-ignored gate change cancels the ticket above. An ignored
+        // replacement must not lend its eligibility to the queued edit.
         if (!eligible.value) {
             return
         }
-        // Capture at the edit, not when the timer fires: ignoreUpdates can
-        // replace the draft or mutate parameters in the very same tick.
         const save = prepare?.() ?? resubmit.bind(null, unref(payload), unref(params) as ParamMap)
-        const ticket = generation
-        const current = () => generation === ticket && eligible.value
+        // A custom clone can stop the action or schedule a newer edit.
+        if (!current()) {
+            return
+        }
         const run = () => {
             if (current()) {
                 save(current)

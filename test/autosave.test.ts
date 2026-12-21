@@ -91,6 +91,103 @@ describe('autosave', () => {
         }
     })
 
+    it.each([false, true])('keeps the eligibility of the queued edit across an ignored switch (pending: %s)', async (pending) => {
+        const { store, update, respond } = fixture(`eligible-${pending}`)
+        const draft = ref({ ...saved })
+        const handle = store.submit(draft, {}, {
+            immediate: pending,
+            autoExecute: true,
+            executeWhen: item => !!item && !Array.isArray(item) && !!item.value,
+        })
+        draft.value.value = 'queued'
+        if (pending) {
+            await nextTick()
+        }
+        handle.ignoreUpdates(() => {
+            draft.value = { id: '42', value: '' }
+        })
+        if (pending) {
+            respond[0]({ ok: true, data: [saved] })
+        }
+        await flushPromises()
+        const index = pending ? 1 : 0
+        expect(update.mock.calls[index]?.[0]).toEqual({ id: '17', value: 'queued' })
+        respond[index]({ ok: true, data: [saved] })
+        await flushPromises()
+        expect(draft.value).toEqual({ id: '42', value: '' })
+        handle.stop()
+    })
+
+    it('cancels a queued edit when a non-ignored gate closes', async () => {
+        const { store, respond } = fixture('close-gate')
+        const gate = ref(true)
+        const draft = ref({ ...saved })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true, executeWhen: gate })
+        draft.value.value = 'queued'
+        gate.value = false
+        await flushPromises()
+        expect(respond).toHaveLength(0)
+        handle.stop()
+    })
+
+    it.each([0, 50])('honors stop during preparation with a delay of %i', async (delay) => {
+        vi.useFakeTimers()
+        const { store, respond } = fixture(`reentrant-stop-${delay}`)
+        const draft = ref({ ...saved })
+        let stop: () => void
+        class RequestOptions {
+            [key: string]: unknown
+
+            clone() {
+                stop()
+                return new RequestOptions()
+            }
+        }
+        const handle = store.submit(draft, {}, {
+            immediate: false,
+            autoExecute: true,
+            autoExecuteDebounce: delay,
+            repositoryOptions: new RequestOptions(),
+        })
+        stop = handle.stop
+        try {
+            draft.value.value = 'queued'
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(0)
+            const manual = handle.execute()
+            respond[0]({ ok: true, data: [saved] })
+            expect((await manual).isSuccess).toBe(true)
+        }
+        finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('only sends the latest edit if a custom clone queues a newer one', async () => {
+        const { store, update, respond } = fixture('reentrant-edit')
+        const draft = ref({ ...saved })
+        class RequestOptions {
+            [key: string]: unknown
+
+            clone() {
+                draft.value.value = 'newer'
+                return new RequestOptions()
+            }
+        }
+        const handle = store.submit(draft, {}, {
+            immediate: false,
+            autoExecute: true,
+            repositoryOptions: new RequestOptions(),
+        })
+        draft.value.value = 'first'
+        await flushPromises()
+        expect(update).toHaveBeenCalledTimes(1)
+        expect(update.mock.calls[0][0]).toEqual({ ...saved, value: 'newer' })
+        respond[0]({ ok: true, data: [draft.value] })
+        await flushPromises()
+        handle.stop()
+    })
+
     it('does not drop the queued edit to A when manually saving B', async () => {
         vi.useFakeTimers()
         const { store, update, respond } = fixture('manual-switch')

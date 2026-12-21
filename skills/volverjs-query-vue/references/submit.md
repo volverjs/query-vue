@@ -114,11 +114,24 @@ ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter'
 is a request parameter, not a writable field. For getters and arrays, use the successful
 call's returned data. Replace the ref's value to start a new record.
 
-An autosave captures the edit and its parameters before the debounce delay. Changing
-records through `ignoreUpdates()` does not redirect that edit. Use `stop()` to discard
-queued work. On one action, a queued edit to the same draft waits for a pending create
-and uses the confirmed ID. If the create fails or is aborted, check the server before
-retrying: the action does not automatically repeat an unconfirmed POST.
+An autosave captures the eligible edit and its destination before the debounce delay.
+Switching to an ineligible record through `ignoreUpdates()` does not cancel or redirect
+that edit. A normal change that closes the gate, or `stop()`, cancels queued work.
+On one action, a queued edit to the same draft waits for a pending create. If the create
+fails or is aborted, check the server before retrying: there is no automatic retry.
+
+A generated ID belongs to the destination that returned it. The comparison includes
+parameters after applying store defaults and the repository options. Even a change to
+a per-request option such as a timeout can prevent automatic reuse. Keep these options
+stable, and use a separate draft for a different destination. When a manual call would
+infer an ID from another destination, it returns an error without sending a request.
+A separate payload with an explicit ID is the caller's responsibility.
+
+Use `onAutosaveSkipped(reason, data, params)` to retain an unsent edit. `target-mismatch`
+means the destination differs; `missing-key` means there is no safe way to apply the
+confirmed ID (for example a custom getter). Neither case sends a request or changes
+the outcome of the original save. Verify the destination and merge the confirmed ID
+into the correct field before explicitly saving the edit.
 
 For a new record, `execute({ ...draft.value })` can write back to the same draft. If you
 transform a keyless payload before sending it, set `bindCreatePayload: true` on `submit()`
@@ -162,6 +175,9 @@ submit(payload, params, {
   /* Re-submit on window focus / visibility. Default false. */
   autoExecuteOnWindowFocus: false,
   autoExecuteOnDocumentVisibility: false,
+
+  /* In 2.2.0: receive the reason, queued payload and effective parameters of a skipped edit. */
+  onAutosaveSkipped: undefined,
 
   /* Don't write the response back into a ref payload. Default false. */
   disablePayloadSync: false,

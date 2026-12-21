@@ -40,16 +40,20 @@ function copyCollection(value: Map<unknown, unknown> | Set<unknown>, seen: WeakM
 function copyFields(value: object, copy: object, seen: WeakMap<object, unknown>) {
     seen.set(value, copy)
     for (const key of Reflect.ownKeys(value)) {
-        if (!Object.prototype.propertyIsEnumerable.call(value, key)) {
-            continue
-        }
         try {
-            Object.defineProperty(copy, key, {
-                value: copyValue(Reflect.get(value, key), seen),
-                enumerable: true,
-                configurable: true,
-                writable: true,
-            })
+            const target = Object.getOwnPropertyDescriptor(copy, key)
+            if (!Object.prototype.propertyIsEnumerable.call(value, key)) {
+                // A shallow clone can also share a hidden data field. Do not
+                // introduce hidden properties or replace the clone's own state.
+                if (!target?.writable || typeof target.value !== 'object' || target.value !== Object.getOwnPropertyDescriptor(value, key)?.value) {
+                    continue
+                }
+            }
+            const field = copyValue(Reflect.get(value, key), seen)
+            // A sealed clone can have writable but non-configurable fields.
+            Object.defineProperty(copy, key, target && 'value' in target
+                ? { value: field }
+                : { value: field, enumerable: true, configurable: true, writable: true })
         }
         catch {
             // One unreadable accessor must not suppress the other fields.

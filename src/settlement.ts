@@ -104,9 +104,25 @@ export function createItemOrder<T>() {
     return { begin, finish, newer, claim, has: (key: unknown) => confirmed.has(key) }
 }
 
-// A parent may copy an emitted v-model value before passing it back. Compare
-// ordinary data only; custom objects have their own equality semantics.
-export function isModelEcho(previous: unknown, incoming: unknown, seen = new WeakMap<object, object>()): boolean {
+function enumerableKeys(value: object) {
+    return Reflect.ownKeys(value).filter(key => Object.prototype.propertyIsEnumerable.call(value, key))
+}
+
+function sameNativeValue(a: object, b: object) {
+    if (a instanceof URL && b instanceof URL) {
+        return a.href === b.href
+    }
+    if (a instanceof URLSearchParams && b instanceof URLSearchParams) {
+        return a.toString() === b.toString()
+    }
+    if (typeof Headers !== 'undefined' && a instanceof Headers && b instanceof Headers) {
+        const keys = Array.from(a.keys())
+        return keys.length === Array.from(b.keys()).length && keys.every(key => a.get(key) === b.get(key))
+    }
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+}
+
+function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, object>): boolean {
     const a = toRaw(previous)
     const b = toRaw(incoming)
     if (Object.is(a, b)) {
@@ -119,21 +135,38 @@ export function isModelEcho(previous: unknown, incoming: unknown, seen = new Wea
         return seen.get(a) === b
     }
     const prototype = Object.getPrototypeOf(a)
-    if (prototype !== Object.getPrototypeOf(b) || (prototype !== Object.prototype && prototype !== null && !Array.isArray(a))) {
+    if (prototype !== Object.getPrototypeOf(b)) {
+        return false
+    }
+    if (prototype !== Object.prototype && prototype !== null && !Array.isArray(a)) {
+        return sameNativeValue(a, b)
+    }
+    if (Array.isArray(a) && (!Array.isArray(b) || a.length !== b.length)) {
         return false
     }
     seen.set(a, b)
-    const keys = Object.keys(a)
-    return keys.length === Object.keys(b).length && keys.every(key =>
-        Object.hasOwn(b, key) && isModelEcho(Reflect.get(a, key), Reflect.get(b, key), seen),
+    const keys = enumerableKeys(a)
+    return keys.length === enumerableKeys(b).length && keys.every(key =>
+        Object.prototype.propertyIsEnumerable.call(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seen),
     )
+}
+
+// A comparison is optional. If the draft cannot be inspected, do not
+// associate the submitted data with it or suppress a parent edit as an echo.
+export function isModelEcho(previous: unknown, incoming: unknown): boolean {
+    try {
+        return sameValue(previous, incoming, new WeakMap())
+    }
+    catch {
+        return false
+    }
 }
 
 type DraftRecord = {
     latest: number
     pending: number
     stop?: () => void
-    identity?: { order: number, key: AnyKey }
+    identity?: { order: number, key: AnyKey, target: unknown }
 }
 
 // Resetting a form may leave defaults (for example quantity: 1) untouched.
@@ -186,28 +219,42 @@ function trackDraft(draft: Ref) {
     return stop && { source, cleared, stop, unchanged }
 }
 
-function rememberKey(record: DraftRecord, order: number, key?: AnyKey) {
+function rememberKey(record: DraftRecord, order: number, target: unknown, key?: AnyKey) {
     if (key !== undefined && order > (record.identity?.order ?? 0)) {
-        record.identity = { order, key }
+        record.identity = { order, key, target }
     }
 }
 
-function restoreKey(record: DraftRecord, cleared: (() => boolean) | undefined, reconcile: (key: AnyKey) => boolean) {
+function restoreKey(record: DraftRecord, target: unknown, cleared: (() => boolean) | undefined, reconcile: (key: AnyKey) => void) {
     const identity = record.identity
-    if (identity && (cleared?.() || !reconcile(identity.key))) {
-        record.identity = undefined
+    if (!identity || !isModelEcho(identity.target, target)) {
+        return
     }
+    if (cleared?.()) {
+        record.identity = undefined
+        return
+    }
+    reconcile(identity.key)
 }
 
 // Both the ref and the object matter: a form can switch records, and two
 // editors can share a source object without sharing their write-back policy.
 export function createDraftOrder<T>() {
     const drafts = new WeakMap<Ref, WeakMap<object, DraftRecord>>()
-    const keyFor = (draft: Ref) => {
+    const identityFor = (draft: Ref, includePending = false) => {
         const record = drafts.get(draft)?.get(toRaw(draft.value))
-        return record?.pending === 0 ? record.identity?.key : undefined
+        return includePending || !record?.pending ? record?.identity : undefined
     }
-    const begin = (draft: Ref, sync: (data: T[]) => void, reconcile: (key: AnyKey) => boolean) => {
+    // Preserve the origin of a generated ID across a write-back or equivalent
+    // parent echo. Replacing the draft with a different record starts fresh.
+    const inherit = (draft: Ref, replacement: unknown) => {
+        const records = drafts.get(draft)
+        const identity = records?.get(toRaw(draft.value))?.identity
+        if (records && identity && replacement && typeof replacement === 'object' && !records.has(toRaw(replacement))) {
+            records.set(toRaw(replacement), { latest: identity.order, pending: 0, identity })
+        }
+    }
+    const begin = (draft: Ref, target: unknown, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void) => {
         const tracking = trackDraft(draft)
         if (!tracking) {
             return undefined
@@ -228,7 +275,7 @@ export function createDraftOrder<T>() {
                 stop()
                 record.stop = undefined
             }
-            rememberKey(record, order, createdKey)
+            rememberKey(record, order, target, createdKey)
             try {
                 if (latest && data && unchanged()) {
                     sync(data)
@@ -236,7 +283,7 @@ export function createDraftOrder<T>() {
                 }
                 const settled = !record.pending || (latest && data)
                 if (settled && toRaw(draft.value) === source) {
-                    restoreKey(record, cleared, reconcile)
+                    restoreKey(record, target, cleared, reconcile)
                 }
             }
             catch {
@@ -245,5 +292,5 @@ export function createDraftOrder<T>() {
             }
         }
     }
-    return { begin, keyFor }
+    return { begin, identityFor, inherit }
 }

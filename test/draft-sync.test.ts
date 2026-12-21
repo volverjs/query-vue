@@ -201,6 +201,50 @@ describe('draft ownership', () => {
         wrapper.unmount()
     })
 
+    it.each([false, true])('sends an explicit payload even when the draft comparison throws (array: %s)', async (array) => {
+        const { store, respond } = fixture(`compare-${array}`)
+        const source = {
+            ...create,
+            get optional() {
+                throw new Error('Unavailable')
+            },
+        }
+        const input = { ...create, optional: 1 }
+        const draft = ref(array ? [source] : source)
+        const original = draft.value
+        const handle = store.submit(draft, {}, { immediate: false })
+        const request = handle.execute(array ? [input] : input)
+        respond[0]?.({ ok: true, data: [saved] })
+        expect((await request).isSuccess).toBe(true)
+        expect(draft.value).toBe(original)
+        handle.cleanup()
+    })
+
+    it.each(['symbol', 'length'])('does not suppress a provider edit to a %s as a model echo', async (change) => {
+        const field = Symbol('value')
+        const initial = { ...saved, [field]: 'before', tags: [] as string[] }
+        const { repository, respond } = manualRepository<typeof initial>()
+        const store = defineStoreRepository<typeof initial>(repository, `echo-${change}`)()
+        const wrapper = mount(store.SubmitProvider, {
+            props: { modelValue: initial, options: { immediate: true, autoExecute: true } },
+        })
+        respond[0]({ ok: true, data: [initial] })
+        await flushPromises()
+        const replacement = { ...initial, tags: [] as string[] }
+        if (change === 'symbol') {
+            replacement[field] = 'after'
+        }
+        else {
+            replacement.tags.length = 3
+        }
+        await wrapper.setProps({ modelValue: replacement })
+        await flushPromises()
+        expect(respond).toHaveLength(2)
+        respond[1]({ ok: true, data: [replacement] })
+        await flushPromises()
+        wrapper.unmount()
+    })
+
     it('never infers a writable field from a named getter', async () => {
         type Nested = { nested: { id: string }, value: string }
         const { repository, respond } = manualRepository<Nested>()

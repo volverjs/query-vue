@@ -10,13 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `submit()` accepts `bindCreatePayload: true` to associate a transformed, keyless `execute()` payload with the bound draft.
+- `onAutosaveSkipped(reason, data, params)` reports an unsent edit when the destination differs or the confirmed key cannot be applied safely.
 
 ### Fixed
 
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
 - Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
-- A queued autosave retains the edit and its destination across `ignoreUpdates()`. It waits for the same draft's pending create before using the assigned ID. An unconfirmed create is not retried automatically.
+- A queued autosave retains the eligible edit and its destination across `ignoreUpdates()`. An inferred ID cannot carry over to another destination. An unconfirmed create is not retried automatically.
+- Stopping an action while it prepares an autosave now cancels that save. Comparing draft copies handles symbol fields, sparse arrays and unreadable optional getters. Writable fields on sealed clones are copied without changing their descriptors.
 - `SubmitProvider` observes parent edits before the parent adopts an emitted model. Disposing the scope that created `submit()` stops form write-back, including for manual executions.
 - Primitive drafts with custom keys and drafts with unreadable optional fields no longer fail during tracking. An unreadable rejection reason no longer leaves shared readers loading.
 - A synchronous cache edit no longer changes the server response returned to a read's callers, including readers joining during publication.
