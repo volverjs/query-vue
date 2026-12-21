@@ -757,7 +757,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
             const snapshotLink = (hashKey: string, group?: symbol) => {
                 const current = storeQueries.value.get(owner.name)
-                const linked = current && current.storeHashes.has(hashKey) ? current : undefined
+                const linked = current?.storeHashes.has(hashKey) ? current : undefined
                 if (linked && group && groups.get(toRaw(linked.storeHashes)) === group) {
                     return linked
                 }
@@ -1005,8 +1005,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }),
         )
 
+        type SubmitPayload = TRequest | TRequest[]
         const submit = (
-            payload: Ref<TRequest | TRequest[] | undefined> | TRequest | TRequest[] | undefined,
+            payload: Ref<SubmitPayload | undefined> | SubmitPayload | undefined,
             params: Ref<ParamMap> | ParamMap = {},
             {
                 repositoryOptions,
@@ -1031,7 +1032,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 aborted,
             })
             const mutate = _createMutation(owner)
-            const writePayload = (value: TRequest | TRequest[] | undefined) => {
+            const writePayload = (value: SubmitPayload | undefined) => {
                 if (isRef(payload)) {
                     // SubmitProvider emits update:modelValue through the ref setter.
                     // eslint-disable-next-line ts/no-use-before-define
@@ -1054,7 +1055,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     writePayload({ ...draft, [keyProperty]: key })
                 }
             }
-            const trackSubmission = (data: TRequest | TRequest[]) => {
+            const trackSubmission = (data: SubmitPayload) => {
                 if (!isRef(payload) || options.disablePayloadSync) {
                     return undefined
                 }
@@ -1073,14 +1074,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
                 const sync = (rows: TResponse[]) => {
                     const value = Array.isArray(draft) ? rows : rows[0]
-                    writePayload(clone(value) as unknown as TRequest | TRequest[])
+                    writePayload(clone(value) as unknown as SubmitPayload)
                 }
                 return beginDraft(payload, draft, sync, reconcileKey)
             }
 
             // execute function
             const execute = async (
-                newData?: TRequest | TRequest[],
+                newData?: SubmitPayload,
                 newParams?: ParamMap,
                 newRepositoryOptions?: Parameters<typeof repository.create>[2],
             ) => {
@@ -1164,7 +1165,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 name: 'StoreRepositorySubmitProvider',
                 props: {
                     modelValue: {
-                        type: Object as PropType<TRequest | TRequest[]>,
+                        type: Object as PropType<SubmitPayload>,
                         default: undefined,
                     },
                     params: {
@@ -1194,7 +1195,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             emitted = { value: toRaw(value) }
                             emit('update:modelValue', value)
                         },
-                    }) as Ref<TRequest | TRequest[] | undefined>
+                    }) as Ref<SubmitPayload | undefined>
                     const { then: _then, ...toExpose } = submit(localItem, params, options.value)
                     // The parent echoes v-model in a later render, outside the
                     // original ignoreUpdates call. Only suppress that exact echo.
