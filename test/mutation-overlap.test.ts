@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ref, watch } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { manualRepository, setupStoreTest } from './utils'
 
@@ -232,6 +232,59 @@ describe('mutation settlement', () => {
         respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
         expect((await save).item?.value).toBe('saved')
         expect(reload.item.value?.value).toBe('reloaded')
+    })
+
+    it.each(['replace', 'clear', 'edit', 'rekey'])('preserves a draft changed during a pending save: %s', async (change) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `draft-target-${change}`)()
+        const draft = ref<Entity | undefined>({ id: '1', value: 'original' })
+        const save = store.submit(draft)
+        if (change === 'replace') {
+            draft.value = { id: '2', value: 'another record' }
+        }
+        else if (change === 'clear') {
+            draft.value = undefined
+        }
+        else if (change === 'rekey') {
+            draft.value!.id = '2'
+        }
+        else {
+            draft.value!.value = 'edited'
+        }
+        const current = draft.value
+        const saved = { id: '1', value: 'saved' }
+        respond[0]({ ok: true, data: [saved] })
+        expect((await save).item).toEqual(saved)
+        expect(store.getItemByKey('1').value).toEqual(saved)
+        expect(draft.value).toBe(current)
+    })
+
+    it('does not replace a shared draft after the submitting scope has been disposed', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'disposed-editor')()
+        const draft = ref({ id: '1', value: 'original' })
+        const scope = effectScope()
+        const save = scope.run(() => store.submit(draft))!
+        scope.stop()
+        draft.value.value = 'edited in a different component'
+        respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
+        expect((await save).item?.value).toBe('saved')
+        expect(draft.value.value).toBe('edited in a different component')
+    })
+
+    it('fills only the assigned ID when the draft was edited after a create started', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, 'create-edited-draft')()
+        const draft = ref({ id: '', value: 'first' })
+        const save = store.submit(draft)
+        draft.value.value = 'unsent edit'
+        respond[0]({ ok: true, data: [{ id: '1', value: 'first' }] })
+        expect((await save).item?.value).toBe('first')
+        expect(draft.value).toEqual({ id: '1', value: 'unsent edit' })
+        const next = store.submit(draft)
+        expect(next.query.value?.params.id).toBe('1')
+        respond[1]({ ok: true, data: [draft.value] })
+        await next
     })
 
     it('never applies an earlier create ID to a different draft in the same ref', async () => {

@@ -101,9 +101,13 @@ async function saveUser(username: string) {
 
 ## Payload sync (two-way)
 
-When `payload` is a ref, on success the server response is written back into it (so server-assigned
-fields like `id` or timestamps appear in your local object). This is what makes `v-model` on
-`SubmitProvider` work. Disable it with `disablePayloadSync: true`.
+By default, `submit()` writes the successful response back to the payload ref. This is how
+`SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
+
+In the unreleased runtime, a response cannot replace a draft after a reactive edit,
+a change of record or disposal of the submitting scope. A create can still fill a missing
+ID on the original single object if it has a writable key field. For arrays, getter-only
+keys or a different draft, use the data returned by the successful call.
 
 ```ts
 const draft = ref<User>({ username: 'ada' })

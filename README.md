@@ -804,8 +804,8 @@ Awaiting follows these rules:
 The unreleased runtime changes how overlapping operations settle:
 
 - When separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data.
-- An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. A newer successful write or reload takes precedence for the same item.
-- If overlapping creates on the same draft end with a failed retry, payload sync can recover the last confirmed ID once all attempts settle. It fills only a missing key on the same single object, preserving edits. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data.
+- An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. For each normalized item, the last operation **started** among those that succeed wins, regardless of response order. For example, a slow page can return its original data to the caller while the live page shows a later edit. Cleanup of the edit query does not change this ordering.
+- A save response cannot replace a draft edited, cleared or switched while the request was pending. A successful create can fill a missing ID on the same edited object. If a later attempt fails, the last confirmed ID can be recovered once the pending attempts settle. For arrays, getter-only keys or `disablePayloadSync`, use the successful call's returned data. These rules only reconcile client state. They do not prevent duplicate writes on the server.
 - If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
 - Stopping a `read()` or `submit()` watcher also suppresses its pending debounced callback, including on scope disposal. It does not abort in-flight requests or prevent later manual execution. With `keepAlive: true`, use `stop()` rather than `cleanup()` to stop watching.
 

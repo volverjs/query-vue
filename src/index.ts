@@ -187,37 +187,48 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         const _currentHash = (hashKey: string) => toRaw(storeHashes.value.get(hashKey))
 
-        const itemOrder = createItemOrder()
+        const itemOrder = createItemOrder<TResponse>()
         const beginDraft = createDraftOrder<TResponse>()
         // Item and draft watchers can sweep before the hash publishes its new keys.
         const pendingKeys = new WeakMap<StoreRepositoryHash, unknown[]>()
-        const previousRows = new WeakMap<StoreRepositoryHash, Map<unknown, TResponse>>()
+        type PreviousRows = Map<unknown, TResponse | undefined>
+        const previousRows = new WeakMap<StoreRepositoryHash, PreviousRows>()
+
+        const _cacheRow = (owner: StoreRepositoryHash, key: AnyKey, item: TResponse) => {
+            const newer = itemOrder.newer(owner, key)
+            if (newer) {
+                // A sweep may have removed the newer row. A confirmed deletion, on
+                // the other hand, must not be undone by this older response.
+                if (newer.row !== undefined && !storeItems.value.has(key)) {
+                    storeItems.value.set(key, newer.row)
+                }
+                return
+            }
+            const previous = previousRows.get(owner)
+            if (!previous) {
+                itemOrder.claim(owner, key, item)
+            }
+            else if (!previous.has(key)) {
+                previous.set(key, storeItems.value.get(key))
+            }
+            storeItems.value.set(key, item)
+        }
+
         const _cacheRows = (hashKey: string, owner: StoreRepositoryHash, data: TResponse[]) => {
             const keys: unknown[] = []
-            const previous = new Map<unknown, TResponse>()
-            const reading = owner.action === StoreRepositoryAction.read
-            const canWrite = reading ? itemOrder.current : itemOrder.claim
             pendingKeys.set(owner, keys)
-            if (reading) {
-                previousRows.set(owner, previous)
+            if (owner.action === StoreRepositoryAction.read) {
+                previousRows.set(owner, new Map())
             }
             for (const item of data) {
                 const key = _getKeyValue(item)
                 if (_currentHash(hashKey) !== owner) {
                     break
                 }
-                if (!_checkKeyValue(key)) {
-                    continue
+                if (_checkKeyValue(key)) {
+                    keys.push(key)
+                    _cacheRow(owner, key, item)
                 }
-                keys.push(key)
-                if (!canWrite(owner, key)) {
-                    continue
-                }
-                const existing = reading ? storeItems.value.get(key) : undefined
-                if (existing !== undefined && !previous.has(key)) {
-                    previous.set(key, existing)
-                }
-                storeItems.value.set(key, item)
             }
             return keys
         }
@@ -272,9 +283,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             return storeHash
         }
 
-        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }, previous?: Map<unknown, TResponse>) => {
+        const _appendRows = (rows: TResponse[], source: { keys?: unknown[], data?: TResponse[] }, previous?: PreviousRows) => {
             for (const key of source.keys ?? []) {
-                const row = previous?.get(key) ?? storeItems.value.get(key)
+                const row = previous?.has(key) ? previous.get(key) : storeItems.value.get(key)
                 if (row !== undefined) {
                     rows.push(row)
                 }
@@ -296,6 +307,31 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
             return { data, metadata: hash?.metadata }
         }
+        const _referencedKeys = () => {
+            const referenced = new Set<unknown>()
+            for (const hash of storeHashes.value.values()) {
+                hash.keys?.forEach(key => referenced.add(key))
+                pendingKeys.get(toRaw(hash))?.forEach(key => referenced.add(key))
+            }
+            return referenced
+        }
+        const _restoreRows = (owner: StoreRepositoryHash) => {
+            const previous = previousRows.get(owner)
+            if (!previous?.size) {
+                return
+            }
+            // Other pages can still refer to a key deleted since their last read.
+            // Unreferenced keys follow the normal idle cleanup policy.
+            const referenced = _referencedKeys()
+            for (const [key, row] of previous) {
+                if (row === undefined && referenced.has(key)) {
+                    storeItems.value.delete(key)
+                }
+                else if (row !== undefined && storeItems.value.has(key)) {
+                    storeItems.value.set(key, row)
+                }
+            }
+        }
         const _prepareResult = (
             hashKey: string,
             owner: StoreRepositoryHash,
@@ -310,14 +346,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     const rows = result.data ? { data: result.data, metadata: hash.metadata } : _cachedRows(hash)
                     return { hash, result: { ...result, ...rows } }
                 }
-                // A refresh started by an item watcher must not inherit half of a page.
-                if (owner.action === StoreRepositoryAction.read) {
-                    previousRows.get(owner)?.forEach((row, key) => {
-                        if (storeItems.value.has(key)) {
-                            storeItems.value.set(key, row)
-                        }
-                    })
-                }
+                _restoreRows(owner)
             }
             // A displaced refresh must not read its successor's rows or metadata.
             return {
@@ -361,7 +390,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 listeners.clear()
                 if (settlement?.hash && _currentHash(hashKey) === owner) {
                     // Only a published page can supersede an earlier confirmed mutation.
-                    pendingKeys.get(owner)?.forEach(key => itemOrder.claim(owner, key))
+                    pendingKeys.get(owner)?.forEach(key => itemOrder.claim(owner, key, storeItems.value.get(key)))
                     storeHashes.value.set(hashKey, settlement.hash)
                 }
             }
@@ -505,13 +534,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         }
 
         const _cleanUpItems = () => {
-            // collect every key still referenced by a living hash
-            const referencedKeys = new Set<unknown>()
-            for (const hash of storeHashes.value.values()) {
-                hash.keys?.forEach(key => referencedKeys.add(key))
-                pendingKeys.get(toRaw(hash))?.forEach(key => referencedKeys.add(key))
-            }
-            // drop items that are no longer referenced to avoid unbounded growth
+            const referencedKeys = _referencedKeys()
             storeItems.value.forEach((_item, key) => {
                 if (!referencedKeys.has(key)) {
                     storeItems.value.delete(key)
@@ -695,6 +718,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }).value,
         })
 
+        const _applyDisplacedRows = (loading: StoreRepositoryHash, data: TResponse[]) => {
+            // A delete can leave a live page pointing to a missing row. A synchronous
+            // watcher can also sweep that page between rows of a bulk response.
+            const referenced = computed(_referencedKeys)
+            for (const item of data) {
+                const key = _getKeyValue(item)
+                if (itemOrder.claim(loading, key, item) && (storeItems.value.has(key) || referenced.value.has(key))) {
+                    storeItems.value.set(key, item)
+                }
+            }
+        }
+
         const _updateMutationItems = (hashKey: string, loading: StoreRepositoryHash, result: ActionResult) => {
             if (result.status !== StoreRepositoryStatus.success) {
                 return
@@ -702,22 +737,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (loading.action === StoreRepositoryAction.remove) {
                 const keys = loading.params[keyPropertyName]
                 for (const key of Array.isArray(keys) ? keys : [keys]) {
-                    if (itemOrder.claim(loading, key)) {
+                    if (itemOrder.claim(loading, key, undefined)) {
                         storeItems.value.delete(key)
                     }
                 }
                 return
             }
-            if (_currentHash(hashKey) === loading) {
-                return
-            }
-            // A displaced or swept mutation can still update a row held by a live read.
-            // Never recreate an orphan hash or overwrite a later successful operation.
-            for (const item of result.data ?? []) {
-                const key = _getKeyValue(item)
-                if (storeItems.value.has(key) && itemOrder.claim(loading, key)) {
-                    storeItems.value.set(key, item)
-                }
+            if (result.data && _currentHash(hashKey) !== loading) {
+                _applyDisplacedRows(loading, result.data)
             }
         }
 
