@@ -49,7 +49,7 @@ describe('error handling', () => {
         for (const result of await Promise.all([first, second])) {
             expect(result.isError).toBe(true)
             expect(result.error).toBeInstanceOf(Error)
-            expect(result.error?.cause === proxy).toBe(true)
+            expect(result.error?.cause).toBe(proxy)
             expect(result.error).toBe(first.error.value)
         }
         expect(first.isLoading.value).toBe(false)

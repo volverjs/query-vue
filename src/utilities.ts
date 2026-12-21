@@ -316,7 +316,7 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         const current = () => generation === ticket && eligible.value
         const run = () => {
             if (current()) {
-                void save(current)
+                save(current)
             }
         }
         if (delay > 0) {
