@@ -1,16 +1,13 @@
-import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { nextTick, ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import SubmitProvider from './components/SubmitProvider.vue'
+import { createTestRepository } from './repository'
 import { fetchMock, mountWithPinia, setupStoreTest } from './utils'
 
-const httpClient = new HttpClient({
-    prefixUrl: 'https://myapi.com/v1',
-})
 type Entity = { id?: string, name: string }
-const repositoryHttp = new RepositoryHttp<Entity>(httpClient, ':subroute?/:id?')
+const repositoryHttp = createTestRepository<Entity>(':subroute?/:id?')
 
 describe('submit', () => {
     setupStoreTest()
@@ -35,7 +32,7 @@ describe('submit', () => {
         await nextTick()
         expect(wrapper.find('div[data-test="loading"]').exists()).toBe(false)
         const request = fetchMock.mock.calls[0][0] as Request
-        expect(request.url).toEqual('https://myapi.com/v1/')
+        expect(request.url).toEqual('https://myapi.com/v1')
         expect(request.method).toEqual('POST')
         const formData = JSON.parse(
             wrapper.find('div[data-test="form-data"]').text(),
@@ -66,7 +63,7 @@ describe('submit', () => {
         expect(item.value?.id).toBe('12345')
         expect(getItemByKey('12345').value?.id).toBe('12345')
         const request = fetchMock.mock.calls[0][0] as Request
-        expect(request.url).toEqual('https://myapi.com/v1/')
+        expect(request.url).toEqual('https://myapi.com/v1')
         expect(request.method).toEqual('POST')
     })
 
@@ -177,7 +174,7 @@ describe('submit', () => {
         expect(item.value.id).toBe('12345')
         expect(getItemByKey('12345').value?.id).toBe('12345')
         const postRequest = fetchMock.mock.calls[0][0] as Request
-        expect(postRequest.url).toEqual('https://myapi.com/v1/')
+        expect(postRequest.url).toEqual('https://myapi.com/v1')
         expect(postRequest.method).toEqual('POST')
         fetchMock.mockResponseOnce(
             JSON.stringify([{ id: '12345', name: 'test-modified' }]),

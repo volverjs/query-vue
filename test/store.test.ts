@@ -1,15 +1,12 @@
-import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { Hash } from '@volverjs/data/hash'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { defineStoreRepository } from '../src/index'
+import { createTestRepository } from './repository'
 import { fetchMock, setupStoreTest } from './utils'
 
-const httpClient = new HttpClient({
-    prefixUrl: 'https://myapi.com/v1',
-})
 type Entity = { id: string }
-const repositoryHttp = new RepositoryHttp<Entity>(httpClient, ':id?')
+const repositoryHttp = createTestRepository<Entity>()
 
 describe('store', () => {
     setupStoreTest()
@@ -82,7 +79,7 @@ describe('store', () => {
     it('uses a custom keyProperty function to index items', async () => {
         type UuidEntity = { uuid: string }
         fetchMock.mockResponseOnce(JSON.stringify([{ uuid: 'abc' }]))
-        const repo = new RepositoryHttp<UuidEntity>(httpClient, ':uuid?')
+        const repo = createTestRepository<UuidEntity>(':uuid?')
         const useStore = defineStoreRepository<UuidEntity>(
             repo,
             'store-keyproperty-fn',
@@ -97,7 +94,7 @@ describe('store', () => {
     it('uses a custom keyProperty object { name, get }', async () => {
         type UuidEntity = { uuid: string }
         fetchMock.mockResponseOnce(JSON.stringify([{ uuid: 'xyz' }]))
-        const repo = new RepositoryHttp<UuidEntity>(httpClient, ':uuid?')
+        const repo = createTestRepository<UuidEntity>(':uuid?')
         const useStore = defineStoreRepository<UuidEntity>(
             repo,
             'store-keyproperty-object',
