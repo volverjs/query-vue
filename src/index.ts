@@ -1108,24 +1108,28 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     && [draft].flat().length === keys.length && [draft].flat().every((item, i) => keyOf(item) === keys[i]))
             }
             const isShown = (draft: SubmitPayload | undefined) => toRaw(unref(payload)) === toRaw(draft)
+            // SubmitProvider emits update:modelValue through the ref setter.
+            // eslint-disable-next-line ts/no-use-before-define
+            const writePayload = (value: unknown) => ignoreUpdates(() => {
+                (payload as Ref<unknown>).value = value
+            })
             const track = (draft: SubmitPayload | undefined, data: SubmitPayload) => {
                 if (!isRef(payload) || options.disablePayloadSync) {
                     return undefined
                 }
-                const write = (value: unknown) => {
-                    // SubmitProvider emits update:modelValue through the ref setter.
-                    // eslint-disable-next-line ts/no-use-before-define
-                    ignoreUpdates(() => {
-                        payload.value = value as SubmitPayload
-                    })
+                const write = (rows?: TResponse[]) => {
+                    if (editor?.active === false) {
+                        return
+                    }
+                    if (!rows) {
+                        writePayload({ ...draft })
+                        return
+                    }
+                    writePayload(clone(Array.isArray(draft ?? data) ? rows : rows[0]))
                 }
                 // A getter's name is a request parameter, not a writable path.
                 const field = typeof keyProperty === 'function' || typeof keyProperty === 'object' ? undefined : keyProperty
-                return syncDraft(payload, draft, (rows) => {
-                    if (editor?.active !== false) {
-                        write(rows ? clone(Array.isArray(draft ?? data) ? rows : rows[0]) : { ...draft })
-                    }
-                }, key => field !== undefined && !!draft && !Array.isArray(draft) && !hasKey(draft)
+                return syncDraft(payload, draft, write, key => field !== undefined && !!draft && !Array.isArray(draft) && !hasKey(draft)
                     // Queued edits and an editor reopened later still hold this object.
                     && Reflect.set(toRaw(draft) as object, field, key))
             }
