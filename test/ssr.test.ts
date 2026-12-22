@@ -460,6 +460,28 @@ describe('server requests', () => {
         expect(await page).toContain('down')
     })
 
+    it.each([
+        { name: 'the draft', edit: (draft: Row) => { draft.name = 'filled' } },
+        { name: 'the params', edit: (_draft: Row, params: { team: string }) => { params.team = 'reds' } },
+    ])('does not save by itself when the render changes $name', async ({ edit }) => {
+        const { repository, request } = readyRepository(rows)
+        const useStore = defineStoreRepository(repository, 'users')
+        const timer = vi.spyOn(globalThis, 'setTimeout')
+        const page = await renderToString(createSSRApp({
+            setup() {
+                const draft = ref<Row>({ id: 1, name: '' })
+                const params = ref({ team: '' })
+                useStore().submit(draft, params, { immediate: false, autoExecute: true, autoExecuteDebounce: 1 })
+                edit(draft.value, params.value)
+                onServerPrefetch(async () => edit(draft.value, params.value))
+                return () => h('p', draft.value.name)
+            },
+        }).use(createPinia()))
+        expect(page).toMatch(/^<p>/)
+        expect(timer).not.toHaveBeenCalled()
+        expect(request).not.toHaveBeenCalled()
+    })
+
     it('leaves no timer or listener behind', async () => {
         expect(typeof window).toBe('undefined')
         const timers = [vi.spyOn(globalThis, 'setTimeout'), vi.spyOn(globalThis, 'setInterval')]

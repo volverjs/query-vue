@@ -1073,6 +1073,10 @@ onServerPrefetch(async () => {
 
 Avoid `persistence: 0` for reads that the server renders: each component asks again, and one can be written as loading while another one asks.
 
+Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value.
+
+A server render never saves by itself: `submit()` with `autoExecute` starts watching in the browser. `submit()` and `remove()` called in `setup()` run at once by default, on the server and again in the browser. Set `immediate: false` and call `execute()` from an event.
+
 ### What the page contains
 
 - Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.

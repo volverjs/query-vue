@@ -36,6 +36,10 @@ out of a shared HTML cache.
 
 ## Rules
 
+- **Never write in `setup()`**: `submit()` and `remove()` run at once by default, on the server and
+  again in the browser. Set `immediate: false`. `autoExecute` saves only in the browser.
+- Reads share their items: a component that shows a field brought by a later read is already
+  written, and the browser reports a mismatch.
 - **Never pass `pinia.state.value` to `JSON.stringify()` directly.** The store keeps `Map`s: they
   become `{}` and `read()` fails in the browser.
 - **Always escape `<`** (or use the escape of the server framework). The data can contain `</script>`.

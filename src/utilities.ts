@@ -14,8 +14,11 @@ import {
 } from '@vueuse/core'
 import {
     computed,
+    hasInjectionContext,
+    inject,
     isRef,
     ref,
+    ssrContextKey,
     toRaw,
     unref,
     watch,
@@ -285,7 +288,8 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
     const eligible = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(payload), unref(params) as ParamMap))
-    let ignoring = false
+    // Vue runs sync watchers during a server render too, but a page must not write.
+    let ignoring: boolean = hasInjectionContext() && !!inject(ssrContextKey, null)
     const ignoreUpdates: IgnoredUpdater = (update) => {
         const previous = ignoring
         ignoring = true

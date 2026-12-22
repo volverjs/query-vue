@@ -24,6 +24,7 @@ This release adds server-side rendering and changes how overlapping reads, write
 ### Fixed
 
 - Stores of different Pinia instances no longer join each other's requests through a shared repository. On a server, two visitors reading the same parameters at the same time could receive the same response, even with different `headers` in `repositoryOptions`. A `key` set in `repositoryOptions` stays within its Pinia too.
+- `submit()` with `autoExecute` no longer sends a request when a component changes the draft or the params during a server render.
 - `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
