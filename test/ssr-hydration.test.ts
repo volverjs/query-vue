@@ -1,7 +1,8 @@
+import type { Pinia } from 'pinia'
 import type { Component } from 'vue'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, defineAsyncComponent, defineComponent, h, nextTick, onServerPrefetch, Suspense } from 'vue'
+import { createApp, createSSRApp, defineAsyncComponent, defineComponent, h, nextTick, onMounted, onServerPrefetch, Suspense } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { defineStoreRepository } from '../src/index'
 import { readyRepository, resumePinia } from './utils'
@@ -45,9 +46,9 @@ describe('hydration', () => {
     }
 
     /** Renders `Page` and hydrates its HTML. `request` then counts the browser only. */
-    async function hydrate(Page: Component, request: ReturnType<typeof setup>['request'], elapsed = 0) {
+    async function hydrate(Page: Component, request: ReturnType<typeof setup>['request'], elapsed = 0, beforeMount?: (pinia: Pinia) => Promise<void>, ServerPage = Page) {
         const server = createPinia()
-        const html = await renderToString(createSSRApp(Page).use(server))
+        const html = await renderToString(createSSRApp(ServerPage).use(server))
         expect(request).toHaveBeenCalled()
         request.mockClear()
         const container = document.createElement('div')
@@ -57,6 +58,7 @@ describe('hydration', () => {
         const pinia = resumePinia(server)
         vi.setSystemTime(Date.now() + elapsed)
         const app = createSSRApp(Page).use(pinia)
+        await beforeMount?.(pinia)
         app.mount(container)
         await vi.advanceTimersByTimeAsync(0)
         return { app, html, container, first, pinia }
@@ -131,10 +133,10 @@ describe('hydration', () => {
         page.app.unmount()
     })
 
-    function lazyPage() {
-        const context = setup()
+    function lazyPage(persistence?: number, sibling = false, context = setup()) {
         let hydrateLater!: () => void
-        const component = context.List()
+        const component = context.List(persistence)
+        const Sibling = context.Count(persistence)
         const Lazy = defineAsyncComponent({
             loader: async () => component,
             hydrate: (run) => {
@@ -144,10 +146,17 @@ describe('hydration', () => {
         const Page = {
             setup() {
                 context.useStore()
-                return () => h(Suspense, null, { default: () => h('main', [h(Lazy)]) })
+                return () => h(Suspense, null, { default: () => h('main', sibling ? [h(Sibling), h(Lazy)] : [h(Lazy)]) })
             },
         }
         return { ...context, Page, hydrateLater: () => hydrateLater() }
+    }
+
+    async function hydrateLazy(persistence?: number, sibling = false) {
+        const lazy = lazyPage(persistence, sibling)
+        // with no persistence the server can write a component as loading while another asks again
+        const server = lazyPage(undefined, sibling, lazy)
+        return { ...lazy, page: await hydrate(lazy.Page, lazy.request, 0, undefined, server.Page) }
     }
 
     it('keeps the data of a component that hydrates after the idle clean up', async () => {
@@ -164,6 +173,66 @@ describe('hydration', () => {
         expectClean(page)
         expect(request).toHaveBeenCalledTimes(1)
         expect([...store.queries.values()].some(query => query.enabled)).toBe(true)
+        page.app.unmount()
+    })
+
+    describe('after a router guard', () => {
+        /** A guard reads, the chunk of the page arrives `delay` ms later, then the page hydrates. */
+        async function navigate(delay: number, persistence?: number) {
+            const context = setup()
+            const { useStore, request, List, Count } = context
+            const readers = [List(persistence), Count(persistence)]
+            const Page = { render: () => h(Suspense, null, { default: () => h('main', readers.map(reader => h(reader))) }) }
+            const guard = (pinia: Pinia) => useStore(pinia).read({ a: 1 }, { persistence })
+            const page = await hydrate(Page, request, 0, async (pinia) => {
+                await guard(pinia)
+                await vi.advanceTimersByTimeAsync(delay)
+            })
+            return { ...context, page, guard }
+        }
+
+        it.each([
+            { name: 'at once', delay: 0, persistence: undefined },
+            { name: 'after the idle clean up', delay: 10_000, persistence: undefined },
+            { name: 'at once, with no persistence', delay: 0, persistence: 0 },
+            { name: 'after a chunk, with no persistence', delay: 50, persistence: 0 },
+            { name: 'after the idle clean up, with no persistence', delay: 10_000, persistence: 0 },
+        ])('hydrates $name', async ({ delay, persistence }) => {
+            const { page, request } = await navigate(delay, persistence)
+            expectClean(page)
+            expect(request).not.toHaveBeenCalled()
+            page.app.unmount()
+        })
+
+        it.each(['guard', 'component', 'mounted hook'])('asks again on the next navigation with no persistence: %s', async (reader) => {
+            const { page, request, guard, useStore, Count } = await navigate(50, 0)
+            page.app.unmount()
+            const Manual = defineComponent({
+                setup() {
+                    const { execute } = useStore().read({ a: 1 }, { persistence: 0, immediate: false })
+                    onMounted(() => execute())
+                    return () => h('i')
+                },
+            })
+            if (reader === 'guard') {
+                await guard(page.pinia)
+            }
+            else {
+                // mounted by the browser, so there is no HTML to match
+                createApp(reader === 'component' ? Count(0) : Manual).use(page.pinia).mount(document.createElement('div'))
+                await vi.advanceTimersByTimeAsync(0)
+            }
+            expect(request).toHaveBeenCalledTimes(1)
+        })
+    })
+
+    it('shows the server data to a late component that shares a read with no persistence', async () => {
+        const { page, request, hydrateLater } = await hydrateLazy(0, true)
+        await vi.advanceTimersByTimeAsync(HOUR / 2)
+        hydrateLater()
+        await vi.advanceTimersByTimeAsync(0)
+        expectClean(page)
+        expect(request).not.toHaveBeenCalled()
         page.app.unmount()
     })
 

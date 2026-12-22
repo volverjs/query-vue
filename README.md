@@ -1071,6 +1071,8 @@ onServerPrefetch(async () => {
 
 `ReadProvider` makes the server wait by itself. Before 2.2.0 it rendered the loading state: a page with personal data must now stay out of a shared HTML cache. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
 
+Avoid `persistence: 0` for reads that the server renders: each component asks again, and one can be written as loading while another one asks.
+
 ### What the page contains
 
 - Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.
@@ -1081,9 +1083,9 @@ onServerPrefetch(async () => {
 
 ### What happens in the browser
 
-- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`, for every component of the hydration pass that first uses the read. A forced execution still sends its request.
-- `persistence` counts from the browser, not from the server, so a page can stay in an HTML cache for longer than that. It starts when a component first uses the read: a late one shows the same data as its HTML, however old.
-- Restored reads belong to no query. The automatic clean up keeps those that no component has read yet for at least `defaultPersistence`, so a component can hydrate late. An explicit `cleanUp()` removes them at once. A component that hydrates after that sends its request and can report a mismatch. Once read, they follow the usual rules.
+- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`: a component that hydrates always gets the data of its HTML, however late, and a router guard can read the same data before it. Later reads ask again. A forced execution always sends its request.
+- `persistence` counts from the browser, not from the server, so a page can stay in an HTML cache for longer than that. It starts again each time a component or a guard uses the read.
+- Restored reads belong to no query. The automatic clean up keeps them for at least `defaultPersistence`, until a component hydrates with them, so the chunk of a page can load slowly and a component can hydrate late. An explicit `cleanUp()` removes them at once. A component that hydrates after that sends its request and can report a mismatch. After the hydration they follow the usual rules.
 
 ### Requests on the server
 

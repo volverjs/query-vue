@@ -35,7 +35,7 @@ import {
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
 import { createDraftSync, isModelEcho, observeDraft } from './settlement'
-import { createHashes, restoreReads, scopeKey } from './ssr'
+import { createHashes, isHydrating, restoreReads, scopeKey } from './ssr'
 import {
     clone,
     getRandomValues,
@@ -140,8 +140,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // Pinia would replace the maps with the JSON they were built from.
             [storeQueries, storeItems, storeHashes].forEach(state => skipHydrate(state))
         }
-        // Reads rendered on the server that no component has asked for yet.
-        const restored = new WeakSet<StoreRepositoryHash>(saved?.hashes.values() ?? [])
+        // Reads rendered on the server, until a request or a reset replaces them.
+        // `read`: used by anyone. `hydrated`: used by a component that hydrates.
+        const restored = new WeakMap<StoreRepositoryHash, { read: boolean, hydrated: boolean }>()
+        saved?.hashes.forEach(entry => restored.set(entry, { read: false, hydrated: false }))
         // reads in flight by response promise, so that a read joining one
         // takes a lease on it
         const readRequests = new WeakMap<Promise<unknown>, PendingRequest>()
@@ -160,11 +162,15 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (!storeHash) {
                 return undefined
             }
-            const entry = toRaw(storeHash)
-            if (restored.has(entry)) {
-                // The whole hydration pass shows it, even with `persistence: 0`:
-                // a request sent by one component would put the others in loading.
-                setTimeout(() => restored.delete(entry))
+            const server = restored.get(toRaw(storeHash))
+            const hydrating = isHydrating()
+            if (server && (hydrating || !server.read)) {
+                // A component must hydrate with the data of its HTML, even with
+                // `persistence: 0` and after a router guard has read them.
+                server.hydrated ||= hydrating
+                setTimeout(() => {
+                    server.read = true
+                })
                 return storeHash
             }
             const persistence = options?.persistence ?? defaultPersistence
@@ -476,7 +482,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
 
         // A component can hydrate long after the first idle.
         const _awaitsHydration = (item: StoreRepositoryHash) =>
-            restored.has(toRaw(item)) && item.timestamp + defaultPersistence > Date.now()
+            restored.get(toRaw(item))?.hydrated === false && item.timestamp + defaultPersistence > Date.now()
 
         const _cleanUpHashes = (keepRestored: boolean) => {
             // During rollback a committed page may not have its reverse link back yet.

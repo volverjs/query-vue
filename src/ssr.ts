@@ -1,6 +1,6 @@
 import type { Pinia, StateTree } from 'pinia'
 import type { AnyKey, StoreRepositoryHash } from './types'
-import { toRaw } from 'vue'
+import { getCurrentInstance, toRaw } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { getRandomValues } from './utilities'
 
@@ -68,6 +68,13 @@ export function restoreReads<TResponse>(state?: StateTree) {
             action: StoreRepositoryAction.read,
         }])),
     }
+}
+
+/** Whether the current component is adopting the HTML of the server. */
+export function isHydrating() {
+    const instance = getCurrentInstance()
+    // Vue sets the element of a component before its setup only when it hydrates.
+    return !!instance && !instance.isMounted && !!instance.vnode.el
 }
 
 const requestScopes = new WeakMap<Pinia, string>()
