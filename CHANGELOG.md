@@ -11,7 +11,7 @@ This release adds server-side rendering and changes how overlapping reads, write
 
 ### Added
 
-- Server-side rendering: `dehydrateState(pinia.state.value)` returns the successful reads of every store as plain JSON. Assign the parsed state to `pinia.state.value` in the browser and the first `read()` with the same parameters has its data in the same tick, without a request, even from a page cached for longer than the persistence.
+- Server-side rendering: `dehydrateState(pinia.state.value)` returns the successful reads of every store in a form ready to be serialized. The data follows the rules of `JSON.stringify()`: the [README](https://github.com/volverjs/query-vue#server-side-rendering) says how to keep dates, maps and `BigInt`. In the browser, assign the parsed state to `pinia.state.value` before any component or router guard creates a store, and the first `read()` with the same parameters has its data in the same tick, without a request, even from a page cached for longer than the persistence.
 
 ### Changed
 

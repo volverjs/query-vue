@@ -140,8 +140,9 @@ These rules apply since 2.2.0.
   cannot receive its ID (see the limits below) it sends a second create instead: call `stop()`
   within the delay, and save the edit with the ID of the awaited result. If the
   create fails or is aborted, the waiting edit is not sent: the server may already have the
-  record. Do not repeat an unconfirmed create automatically. A later edit is saved normally.
-  Updates never wait.
+  record. The exception is an edit made by a `flush: 'sync'` watcher when `isLoading` becomes
+  true: it can send a second create if the first one fails within the delay. Do not repeat an
+  unconfirmed create automatically. A later edit is saved normally. Updates never wait.
 - `execute()` never waits either. Disable the save button while `isLoading`: a click during
   a pending create sends a second one, and the form takes the first one confirmed.
 - The new ID is always set on the object you passed. If you edited it during the create,
@@ -153,6 +154,11 @@ Limits to design around:
   draft with other params (for example another team), the update uses that ID there.
 - **Edit the draft in place while a create is pending.** A replacement such as
   `draft.value = { ...draft.value }` is a new record and creates a second one.
+- **Do not let another form save a record whose create is pending.** If the user edits a new
+  record during its create, closes the form and saves the same record from another form, the
+  waiting edit is sent when the create is confirmed and overwrites the second save. This
+  happens if the server shows the record in a list before it answers the create. A revision
+  check on the server prevents it.
 - **Assign a new object to start a new record.** A form reset in place during a create is
   recognized only if every field is empty. For the same reason, emptying every field during
   a create does not keep its ID.
