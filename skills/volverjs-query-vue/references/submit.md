@@ -129,8 +129,9 @@ These rules apply since 2.2.0.
   create is pending: see the next point.
 - Do not call `execute()` while a create is pending: it sends a second one. Edit the same draft
   in place and let the delay pass instead. The autosave then waits for the create and updates the new record, even
-  after an unmount.
-- Drafts shown one after the other by the same `submit()` save independently. New params
+  after an unmount. This needs a draft that can receive its ID: see the limits below.
+- Drafts shown one after the other by the same payload ref save independently, also when they
+  have the same ID and different params. New params
   cancel only the previous request of the same draft. `isLoading` and `isError` follow the
   last request: a failed autosave of one draft is not shown once another one succeeds. Use
   one `submit()` per record if each error must be visible.

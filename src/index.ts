@@ -1245,9 +1245,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             return
                         }
                     }
-                    // A save can replace the visible object, but not the record.
+                    // A save can replace the visible object, but not the record. The
+                    // same ID with other params is a record of another destination.
                     const live = unref(payload)
-                    await send(draft, target, requestOptions, { draft: hasKey(draft) && sameRecord(live, draft) ? live : draft })
+                    const isLive = hasKey(draft) && sameRecord(live, draft) && isModelEcho(target, unref(params))
+                    await send(draft, target, requestOptions, { draft: isLive ? live : draft })
                 }
             }
             const { stop, ignoreUpdates, execution, cancel } = initAutoExecuteSubmitHandlers(

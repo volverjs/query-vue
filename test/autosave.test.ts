@@ -551,6 +551,39 @@ describe('autosave', () => {
         handle.stop()
     })
 
+    it('keeps two drafts with the same ID apart when their params differ', async () => {
+        vi.useFakeTimers()
+        const { store, update, respond } = fixture('same-id')
+        const [reds, greens]: Row[] = [{ id: '17', value: '' }, { id: '17', value: '' }]
+        const draft = ref(reds)
+        const params = ref({ team: 'reds' })
+        const handle = store.submit(draft, params, { immediate: false, autoExecute: true, autoExecuteDebounce: 50 })
+        const show = (row: Row, team: string) => handle.ignoreUpdates(() => {
+            draft.value = row
+            params.value = { team }
+        })
+        try {
+            draft.value.value = 'reds'
+            await vi.advanceTimersByTimeAsync(60)
+            show(greens, 'greens')
+            draft.value.value = 'greens'
+            // back to the first draft before the save of the second starts
+            show(reds, 'reds')
+            await vi.advanceTimersByTimeAsync(60)
+            expect(update.mock.calls.map(([row, target]) => [(row as Row).value, target?.team])).toEqual([['reds', 'reds'], ['greens', 'greens']])
+            respond[1]({ ok: true, data: [{ id: '17', value: 'greens saved' }] })
+            await vi.advanceTimersByTimeAsync(0)
+            expect(draft.value).toEqual({ id: '17', value: 'reds' })
+            // the first save was not cancelled
+            respond[0]({ ok: true, data: [{ id: '17', value: 'reds saved' }] })
+            await expect(update.mock.results[0].value.responsePromise).resolves.toMatchObject({ ok: true })
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
     it('still cancels the previous save of the same draft when its params change', async () => {
         const { store, respond } = fixture('same-draft')
         const draft = ref<Row>({ ...saved })

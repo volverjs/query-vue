@@ -37,7 +37,9 @@ out of a shared HTML cache.
 ## Rules
 
 - **Never write in `setup()`**: `submit()` and `remove()` run at once by default, on the server and
-  again in the browser. Set `immediate: false`. `autoExecute` saves only in the browser.
+  again in the browser. Set `immediate: false`. In a component `autoExecute` saves only in the
+  browser; in a router guard it saves on the server too, so do not use it there.
+- The cache looks only at the parameters: reads with different credentials need different stores.
 - Reads share their items: a component that shows a field brought by a later read is already
   written, and the browser reports a mismatch.
 - **Never pass `pinia.state.value` to `JSON.stringify()` directly.** The store keeps `Map`s: they

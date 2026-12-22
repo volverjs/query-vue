@@ -745,7 +745,7 @@ Awaiting `read()`, `submit()` or `remove()` waits for the execution started by t
 
 Since 2.2.0 the result belongs to the execution you awaited, even if calls overlap, share a `name` or reuse one action's `execute()`. The reactive fields of the action follow the query instead, so they can already show a later execution.
 
-The server can still receive overlapping writes in any order. Wait for each write to a record before you start the next one. Create a separate action for each record: a new execution with other parameters cancels the previous request of the same action. A form is the exception: saving one draft does not cancel the save of another draft shown by the same `submit()`.
+The server can still receive overlapping writes in any order. Wait for each write to a record before you start the next one. Create a separate action for each record: a new execution with other parameters cancels the previous request of the same action. A form is the exception: when the payload is a ref, saving one draft does not cancel the save of another draft it has shown.
 
 ```ts
 const { remove } = useUsersStore()
@@ -1071,11 +1071,11 @@ onServerPrefetch(async () => {
 
 `ReadProvider` makes the server wait by itself. Before 2.2.0 it rendered the loading state: a page with personal data must now stay out of a shared HTML cache. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
 
-During the render `persistence` does not apply: a component uses what the page, or a router guard, has already read. A forced execution still sends its request.
+During the render `persistence` does not apply: a component uses what the page, or a router guard, has already read. A forced execution still sends its request. The cache looks only at the parameters: reads with different credentials need different stores.
 
 Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value.
 
-A server render never saves by itself: `submit()` with `autoExecute` starts watching in the browser. `submit()` and `remove()` called in `setup()` run at once by default, on the server and again in the browser. Set `immediate: false` and call `execute()` from an event.
+A server render never saves by itself: `submit()` with `autoExecute` created in a component starts watching in the browser. In a router guard it works on the server too, so do not use it there. `submit()` and `remove()` called in `setup()` run at once by default, on the server and again in the browser. Set `immediate: false` and call `execute()` from an event.
 
 ### What the page contains
 
