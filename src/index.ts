@@ -1125,7 +1125,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 isError: query?.isError ?? false,
                 aborted,
             })
-            const mutate = _createMutation(owner)
             // Manual and debounced executions need not run in the editor's scope.
             const editor = getCurrentScope()
             type RequestOptions = Parameters<typeof repository.create>[2]
@@ -1145,7 +1144,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return toRaw(draft) === toRaw(other) || (draft != null && other != null
                     && [draft].flat().length === keys.length && [draft].flat().every((item, i) => keyOf(item) === keys[i]))
             }
-            const isShown = (draft: SubmitPayload | undefined) => toRaw(unref(payload)) === toRaw(draft)
             // SubmitProvider emits update:modelValue through the ref setter.
             // eslint-disable-next-line ts/no-use-before-define
             const writePayload = (value: unknown) => ignoreUpdates(() => {
@@ -1171,8 +1169,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     // Queued edits and an editor reopened later still hold this object.
                     && Reflect.set(toRaw(draft) as object, field, key))
             }
-            const recordOf = (draft: SubmitPayload | undefined) => draft && typeof draft === 'object' ? toRaw(draft) : owner
-            const creates = new WeakMap<object, ReturnType<typeof mutate>>()
+            // Only a ref can show one draft after another.
+            const recordOf = (draft: SubmitPayload | undefined) => isRef(payload) && draft && typeof draft === 'object' ? toRaw(draft) : owner
+            const mutations = new WeakMap<object, ReturnType<typeof _createMutation>>()
+            const creates = new WeakMap<object, ReturnType<ReturnType<typeof _createMutation>>>()
             const send = async (
                 data: SubmitPayload | undefined,
                 target: ParamMap | undefined,
@@ -1189,17 +1189,20 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     newParams[keyPropertyName] = keyOf(data)
                 }
                 const action = StoreRepositoryAction[unref(options.action) ?? (hasKey(data) ? 'update' : 'create')]
-                // Saving a hidden draft must not abort a write to the visible one.
-                const save = !record || isShown(record.draft) ? mutate : _createMutation(owner)
+                // New params cancel the previous request of the same draft, never the
+                // save of another one.
+                const key = recordOf(record?.draft)
+                const save = mutations.get(key) ?? _createMutation(owner)
+                mutations.set(key, save)
                 const task = save(action, newParams, () => action === StoreRepositoryAction.update
                     ? repository.update(data, newParams, requestOptions)
                     : repository.create(data, newParams, requestOptions), record && track(record.draft, data))
                 if (record && action === StoreRepositoryAction.create) {
-                    creates.set(recordOf(record.draft), task)
+                    creates.set(key, task)
                 }
                 const { aborted, query } = await task
-                if (creates.get(recordOf(record?.draft)) === task) {
-                    creates.delete(recordOf(record?.draft))
+                if (creates.get(key) === task) {
+                    creates.delete(key)
                 }
                 return executeReturn(aborted, query)
             }

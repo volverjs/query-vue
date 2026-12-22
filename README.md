@@ -745,7 +745,7 @@ Awaiting `read()`, `submit()` or `remove()` waits for the execution started by t
 
 Since 2.2.0 the result belongs to the execution you awaited, even if calls overlap, share a `name` or reuse one action's `execute()`. The reactive fields of the action follow the query instead, so they can already show a later execution.
 
-The server can still receive overlapping writes in any order. Wait for each write to a record before you start the next one. Create a separate action for each record: a new execution with other parameters cancels the previous request of the same action.
+The server can still receive overlapping writes in any order. Wait for each write to a record before you start the next one. Create a separate action for each record: a new execution with other parameters cancels the previous request of the same action. A form is the exception: saving one draft does not cancel the save of another draft shown by the same `submit()`.
 
 ```ts
 const { remove } = useUsersStore()
