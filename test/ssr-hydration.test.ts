@@ -46,9 +46,9 @@ describe('hydration', () => {
     }
 
     /** Renders `Page` and hydrates its HTML. `request` then counts the browser only. */
-    async function hydrate(Page: Component, request: ReturnType<typeof setup>['request'], elapsed = 0, beforeMount?: (pinia: Pinia) => Promise<void>, ServerPage = Page) {
+    async function hydrate(Page: Component, request: ReturnType<typeof setup>['request'], elapsed = 0, beforeMount?: (pinia: Pinia) => Promise<void>) {
         const server = createPinia()
-        const html = await renderToString(createSSRApp(ServerPage).use(server))
+        const html = await renderToString(createSSRApp(Page).use(server))
         expect(request).toHaveBeenCalled()
         request.mockClear()
         const container = document.createElement('div')
@@ -133,7 +133,8 @@ describe('hydration', () => {
         page.app.unmount()
     })
 
-    function lazyPage(persistence?: number, sibling = false, context = setup()) {
+    function lazyPage(persistence?: number, sibling = false) {
+        const context = setup()
         let hydrateLater!: () => void
         const component = context.List(persistence)
         const Sibling = context.Count(persistence)
@@ -154,9 +155,7 @@ describe('hydration', () => {
 
     async function hydrateLazy(persistence?: number, sibling = false) {
         const lazy = lazyPage(persistence, sibling)
-        // with no persistence the server can write a component as loading while another asks again
-        const server = lazyPage(undefined, sibling, lazy)
-        return { ...lazy, page: await hydrate(lazy.Page, lazy.request, 0, undefined, server.Page) }
+        return { ...lazy, page: await hydrate(lazy.Page, lazy.request) }
     }
 
     it('keeps the data of a component that hydrates after the idle clean up', async () => {

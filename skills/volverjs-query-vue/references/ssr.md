@@ -55,8 +55,8 @@ out of a shared HTML cache.
 - `defaultParameters`, `keyProperty` and `hashFunction` must match on both sides.
 - `persistence` restarts in the browser. A component that hydrates gets the data of its HTML even
   with `persistence: 0`, also after a router guard has read it. Later reads ask again.
-- Avoid `persistence: 0` for reads that the server renders: each component asks again, and one can
-  be written as loading while another one asks.
+- During the server render `persistence` does not apply: a component uses what the page, or a
+  router guard, has already read.
 - The automatic clean up keeps restored reads for at least `defaultPersistence`, until a component
   hydrates with them. An explicit `cleanUp()` removes them at once.
 

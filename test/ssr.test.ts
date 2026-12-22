@@ -3,7 +3,7 @@ import type { Pinia } from 'pinia'
 import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createSSRApp, effectScope, h, onServerPrefetch, ref } from 'vue'
+import { createSSRApp, defineAsyncComponent, effectScope, h, onServerPrefetch, ref } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { defineStoreRepository, dehydrateState } from '../src/index'
 import { manualRepository, readyRepository, resumePinia } from './utils'
@@ -458,6 +458,30 @@ describe('server requests', () => {
         await vi.waitFor(() => expect(fail).toHaveLength(1))
         fail[0](new Error('down'))
         expect(await page).toContain('down')
+    })
+
+    it('reads once for the guard and the components of a page, even with no persistence', async () => {
+        const { repository, request } = readyRepository(rows)
+        const useStore = defineStoreRepository(repository, 'users')
+        const read = () => useStore().read({ a: 1 }, { persistence: 0 })
+        const First = {
+            setup() {
+                const users = read()
+                onServerPrefetch(async () => {
+                    await users
+                })
+                return () => h('p', users.status.value)
+            },
+        }
+        // its setup runs while the first component is about to render
+        const Late = defineAsyncComponent(async () => First)
+        const app = createSSRApp({ render: () => [h(First), h(Late), h(First)] })
+        const pinia = createPinia()
+        app.use(pinia)
+        await useStore(pinia).read({ a: 1 }, { persistence: 0 })
+        await new Promise(resolve => setTimeout(resolve, 5))
+        expect((await renderToString(app)).match(/<p>\w+/g)).toEqual(['<p>success', '<p>success', '<p>success'])
+        expect(request).toHaveBeenCalledTimes(1)
     })
 
     it.each([

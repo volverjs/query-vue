@@ -1071,7 +1071,7 @@ onServerPrefetch(async () => {
 
 `ReadProvider` makes the server wait by itself. Before 2.2.0 it rendered the loading state: a page with personal data must now stay out of a shared HTML cache. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
 
-Avoid `persistence: 0` for reads that the server renders: each component asks again, and one can be written as loading while another one asks.
+During the render `persistence` does not apply: a component uses what the page, or a router guard, has already read. A forced execution still sends its request.
 
 Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value.
 

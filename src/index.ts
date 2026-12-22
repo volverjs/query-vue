@@ -41,6 +41,7 @@ import {
     getRandomValues,
     initAutoExecuteReadHandlers,
     initAutoExecuteSubmitHandlers,
+    isServerRender,
     PendingRequest,
     toAwaitable,
 } from './utilities'
@@ -174,8 +175,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return storeHash
             }
             const persistence = options?.persistence ?? defaultPersistence
-            // if store hash is not set
-            if (storeHash.timestamp + persistence > Date.now()) {
+            // One page shows one moment: a component that asked again during the
+            // render would write the others as loading.
+            if (storeHash.timestamp + persistence > Date.now() || isServerRender()) {
                 return storeHash
             }
             return undefined
