@@ -136,7 +136,9 @@ These rules apply since 2.2.0.
   last request: a failed autosave of one draft is not shown once another one succeeds. Use
   one `submit()` per record if each error must be visible.
 - `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
-- An autosave waits for a pending create of the same draft, then sends an update. If the
+- An autosave waits for a pending create of the same draft, then sends an update. If the draft
+  cannot receive its ID (see the limits below) it sends a second create instead: call `stop()`
+  within the delay, and save the edit with the ID of the awaited result. If the
   create fails or is aborted, the waiting edit is not sent: the server may already have the
   record. Do not repeat an unconfirmed create automatically. A later edit is saved normally.
   Updates never wait.
