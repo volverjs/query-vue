@@ -88,7 +88,7 @@ function requestScope(pinia: Pinia) {
  * joins requests in flight by key, and a server shares it between the Pinia of
  * every visitor: a key, also one set by the caller, stays within its Pinia.
  */
-export function scopeKey(pinia: Pinia, hashKey: string, key: unknown) {
+export function scopeKey(pinia: Pinia, hashKey: string, key?: string | number | boolean) {
     const scope = requestScope(pinia)
     if (!scope || key === false) {
         return {}
