@@ -9,9 +9,9 @@ const result = submit(payload, params, options)
 
 - `payload`: the item, an array of items, or a **`Ref`** to either. A ref enables `autoExecute`
   and two-way sync.
-- `params`: params map (or ref). Merged with the store's `defaultParameters`. If the payload
-  carries a key and the params don't already include it, the key is added to params automatically
-  (so the URL targets the right record on update).
+- `params`: params map (or ref). In 2.2.0 a valid explicit request key (including `0`)
+  takes precedence over the payload key. A payload or recovered key takes precedence
+  over `defaultParameters`, so a default ID cannot redirect an update.
 
 ## Create vs. update
 
@@ -101,9 +101,18 @@ async function saveUser(username: string) {
 
 ## Payload sync (two-way)
 
-When `payload` is a ref, on success the server response is written back into it (so server-assigned
-fields like `id` or timestamps appear in your local object). This is what makes `v-model` on
-`SubmitProvider` work. Disable it with `disablePayloadSync: true`.
+By default, `submit()` writes the successful response back to the payload ref. This is how
+`SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
+
+In the unreleased 2.2.0 runtime, a response cannot replace a draft after a reactive edit
+or change of record. The scope that created `submit()` owns write-back, even when another
+scope calls `execute()`. Once the owner stops, the request still settles but the response
+is not written into the form: the submitted object only gets its new ID. `keepAlive` retains the query, not the editor. If a getter
+prevents deep observation, rely on the returned result instead of automatic write-back.
+
+ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
+is a request parameter, not a writable field. For getters and arrays, use the successful
+call's returned data. Replace the ref's value to start a new record.
 
 ```ts
 const draft = ref<User>({ username: 'ada' })
@@ -111,7 +120,44 @@ const { isSuccess } = submit(draft)
 // after success: draft.value.id is populated from the response
 ```
 
-The write-back is wrapped so it does **not** retrigger an `autoExecute` submit.
+### Autosave and overlapping saves
+
+- An autosave belongs to the edited draft and to the params at the time of the edit. It
+  sends the current content of that draft, even if `ignoreUpdates()` shows another record.
+- As in any debounce, the last change wins. If the user edits a record and opens another
+  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first.
+- `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
+- An autosave waits for a pending create of the same draft, then sends an update. If the
+  create fails or is aborted, the waiting edit is not sent: the server may already have the
+  record. A later edit is saved normally. Updates never wait.
+- `execute()` never waits either. Disable the save button while `isLoading`: a click during
+  a pending create sends a second one, and the form takes the first one confirmed.
+- The new ID is always set on the object you passed. If you edited it during the create,
+  your edits stay and fields computed by the server are not copied into it.
+
+Limits to design around:
+
+- **One draft per destination.** A generated ID stays on the draft. If you save the same
+  draft with other params (for example another team), the update uses that ID there.
+- **Edit the draft in place while a create is pending.** A replacement such as
+  `draft.value = { ...draft.value }` is a new record and creates a second one.
+- **Assign a new object to start a new record.** A form reset in place during a create is
+  recognized only if every field is empty. For the same reason, emptying every field during
+  a create does not keep its ID.
+- **Arrays, `keyProperty` getters and `disablePayloadSync`** cannot receive IDs for a draft
+  edited during a create, so its next save, automatic or not, creates again. Avoid
+  `autoExecute` there, or merge the IDs from the awaited result.
+
+`execute(data)` writes the response into the draft unless `data` has a different key. A
+trimmed payload, a partial update or a client-generated ID therefore works. The response
+replaces the draft, and a queued autosave still sends the draft as it was edited: apply a
+partial change to the draft too. To save an unrelated new record without touching the form,
+use another `submit()` or `disablePayloadSync: true`.
+
+`SubmitProvider` keeps watching the parent record until the parent adopts the saved model.
+It recognizes the last two outstanding plain model updates, including equivalent copies,
+so echoing them does not trigger another save. Apply asynchronous updates in order: a
+late echo and an intentional replacement with identical data can be indistinguishable.
 
 ## Options
 

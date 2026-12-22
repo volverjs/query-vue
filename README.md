@@ -792,7 +792,7 @@ const {
 
 Awaiting follows these rules:
 
-- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. A cancelled reader can see a successful cached result after switching parameters;
+- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
 - with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
 - throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
@@ -800,6 +800,20 @@ Awaiting follows these rules:
 - observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
+
+The upcoming 2.2.0 runtime changes how overlapping operations settle:
+
+- When separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data. An ungrouped read never inherits another page. Resetting a group ends it even if the same name is reused.
+- Awaited plain records, parameters and metadata are copied, including for cache hits and joined reads. Native values such as URLs, headers, dates and blobs keep their behavior. A field that cannot be read or copied does not invalidate the request. Treat opaque instances without a `clone()` method, and views on a `SharedArrayBuffer`, as read-only: they stay shared with the cache. A bulk `remove()` uses the selection at dispatch, even if the caller changes that array before the response arrives.
+- An awaited mutation returns its own result. The latest attempt controls request status, but a failed retry does not undo a successful update or deletion. For each normalized item, the last operation **started** among those that succeed wins, regardless of response order. For example, a slow page can return its original data to the caller while the live page shows a later edit. Cleanup of the edit query does not change this ordering.
+- A save response cannot replace a draft edited, cleared or switched while the request was pending. A successful create can fill a missing ID on the same edited record. `SubmitProvider` emits the change through `update:modelValue`. For a new record, assign a new object rather than resetting the old one in place.
+- For `submit()`, an explicit request key (including `0`) overrides the payload key. The payload key, including a recovered ID, overrides a store default.
+- An autosave belongs to the edited draft and to its params at that time, even if `ignoreUpdates()` shows another record before it starts. As in any debounce, the last change wins: save before opening another record. It waits for a pending create of the same draft instead of creating twice. If that create fails or is aborted, the waiting edit is not sent, because the server may already have the record. This is not server-side deduplication.
+- ID recovery requires a direct key field. Edit the draft in place while its create is pending: a replacement object is a new record. For arrays, custom getters or `disablePayloadSync`, merge the ID from the awaited result, or the next save creates again. Disposing the scope that created `submit()` stops form write-back, even when `execute()` ran elsewhere; the submitted object still gets its new ID.
+- Use one draft per destination. A generated ID stays on its draft, so saving that draft with other params updates the same ID there.
+- `execute(data)` writes the response into the draft unless `data` has a different key. Use another `submit()` or `disablePayloadSync` for an unrelated new record.
+- If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
+- Stopping a `read()` or `submit()` watcher also suppresses its pending debounced callback, including on scope disposal. It does not abort in-flight requests or prevent later manual execution. With `keepAlive: true`, use `stop()` rather than `cleanup()` to stop watching.
 
 For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 

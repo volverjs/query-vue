@@ -40,6 +40,8 @@ const { isSuccess, isError, error, errors, aborted, query, metadata } = await re
 - In 2.1.3, `aborted` describes the execution. `isSuccess` and `isError` describe the
   query's current state, which may belong to a later DELETE. An earlier failure can look
   successful even with `aborted: false`. Use the flags only for isolated operations.
+- The unreleased runtime copies the selection at dispatch. Changing a reactive ID array
+  while a DELETE is pending cannot change which items it removes from the cache.
 - For different records, call `remove({ id })` separately without a shared `name`.
   Serialize calls that share a name, an action handle or the same parameters. A repository
   may not support cancellation, so starting a second DELETE need not stop the first.

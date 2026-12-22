@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
+- A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
+- Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
+- Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
+- An autosave stays with the edited draft and its params when `ignoreUpdates()` shows another record. It waits for a pending create of the same draft instead of sending a second POST, and does not repeat an unconfirmed create. Arrays, custom key getters and `disablePayloadSync` cannot receive the new ID, so an edit made during their create can still create twice.
+- Writable fields on sealed clones are copied without changing their descriptors.
+- `SubmitProvider` observes parent edits before the parent adopts an emitted model. Disposing the scope that created `submit()` stops form write-back, including for manual executions.
+- Primitive drafts with custom keys and drafts with unreadable optional fields no longer fail during tracking. An unreadable rejection reason no longer leaves shared readers loading.
+- A synchronous cache edit no longer changes the server response returned to a read's callers, including readers joining during publication.
+- A pending DELETE keeps its original selection when a reactive array changes or the repository edits its parameters. A successful save no longer inherits metadata from a previous write.
+- A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
+- `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
+- Stopping a `read()` or `submit()` watcher now cancels automatic requests still within their debounce delay. Requests in flight, and a save already waiting for a pending create, are unaffected.
+- If a repository throws or rejects with a non-`Error` value, `read()`, `submit()` and `remove()` now expose an `Error` with the original value in `cause`. Existing errors retain their identity.
+- When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.
+- Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.
+- A refresh started by a synchronous Vue watcher when a read succeeds or fails now updates the cache and finishes loading for all callers.
+- Awaiting `submit()` or `remove()` now returns that request's outcome even if another action reuses the query name. Late responses no longer overwrite a newer result for the same action and parameters.
+- Cache cleanup preserves all pages of a group when a replacement is disposed before it takes over. A synchronous cleanup during payload synchronization no longer drops the submitted row.
+- An aborted read reports its original parameters and cached data instead of a later query's result. An interrupted refresh no longer mixes versions of previously cached rows.
+- A failed retry no longer hides a confirmed update or deletion from other queries. For overlapping creates on the same draft, a confirmed ID can be recovered without overwriting later edits.
+
 ## [2.1.3] - 2026-12-18
 
 ### Changed

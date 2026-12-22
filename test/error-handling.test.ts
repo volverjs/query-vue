@@ -1,9 +1,9 @@
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { createTestRepository } from './repository'
-import { fetchMock, setupStoreTest } from './utils'
+import { fetchMock, manualRepository, setupStoreTest } from './utils'
 
 type Entity = { id?: string, name?: string }
 const repositoryHttp = createTestRepository<Entity>()
@@ -12,6 +12,63 @@ const repositoryHttpRequiredId = createTestRepository<Entity>(':id')
 
 describe('error handling', () => {
     setupStoreTest()
+
+    it.each([null, undefined, false, 0, '', 'bad response', { code: 42 }])('preserves a non-Error rejection for both readers: %j', async (reason) => {
+        const { repository, fail } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `rejected-${JSON.stringify(reason)}`)()
+        const owner = read({})
+        const joined = read({})
+        fail[0](reason)
+        const snapshots = await Promise.all([owner, joined])
+        expect(fail).toHaveLength(1)
+        for (const result of snapshots) {
+            expect(result.aborted).toBe(false)
+            expect(result.isError).toBe(true)
+            expect(result.error).toBeInstanceOf(Error)
+            expect(result.error?.cause).toBe(reason)
+            expect(result.error).toBe(owner.error.value)
+            expect(result.error).toBe(joined.error.value)
+            expect(result.errors).toHaveLength(1)
+        }
+    })
+
+    it.each(['revoked', 'throwing'])('settles a shared read rejected with a %s proxy and permits retry', async (kind) => {
+        const { repository, fail, respond } = manualRepository<Entity>()
+        const { read } = defineStoreRepository<Entity>(repository, `proxy-${kind}`)()
+        const first = read({}, { keepAlive: true })
+        const second = read({})
+        const { proxy, revoke } = Proxy.revocable({}, {
+            getPrototypeOf() {
+                throw new Error('Prototype unavailable')
+            },
+        })
+        if (kind === 'revoked') {
+            revoke()
+        }
+        fail[0](proxy)
+        for (const result of await Promise.all([first, second])) {
+            expect(result.isError).toBe(true)
+            expect(result.error).toBeInstanceOf(Error)
+            expect(result.error?.cause).toBe(proxy)
+            expect(result.error).toBe(first.error.value)
+        }
+        expect(first.isLoading.value).toBe(false)
+        const retry = first.execute(true)
+        respond[1]({ ok: true, data: [{ id: '1' }] })
+        expect((await retry).isSuccess).toBe(true)
+    })
+
+    it.each(['submit', 'remove'])('preserves a null rejection from %s', async (action) => {
+        const { repository, fail } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `rejected-${action}`)()
+        const mutation = action === 'submit' ? store.submit({ name: 'test' }) : store.remove({ id: '1' })
+        fail[0](null)
+        const result = await mutation
+        expect(result.isError).toBe(true)
+        expect(result.error).toBeInstanceOf(Error)
+        expect(result.error?.cause).toBeNull()
+        expect(mutation.error.value).toBe(result.error)
+    })
 
     it('read sets the error state when the request fails', async () => {
         // 400 is not retried by ky, so a single mocked response is enough
@@ -132,6 +189,30 @@ describe('error handling', () => {
         expect(isError).toBe(true)
         expect(error?.message).toContain('id')
         expect(result.isError.value).toBe(true)
+        expect(fetchMock.mock.calls).toHaveLength(0)
+    })
+
+    it('preserves a request construction error when a synchronous watcher resets the retry', async () => {
+        const { read, hashes } = defineStoreRepository<Entity>(repositoryHttpRequiredId, 'reset-build-error')()
+        const first = read({ page: 1 }, { name: 'q', keepAlive: true })
+        expect((await first).isError).toBe(true)
+        const [key] = hashes.keys()
+        let failure: Error | undefined
+        const stop = watch(() => hashes.get(key), (entry) => {
+            if (entry?.error) {
+                failure = entry.error
+                first.reset()
+            }
+        }, { flush: 'sync' })
+        const retry = await first.execute(true)
+        stop()
+        expect(failure?.message).toContain('id')
+        expect(retry.isError).toBe(true)
+        expect(retry.error).toBe(failure)
+        expect(retry.aborted).toBe(false)
+        expect(retry.query?.params).toEqual({ page: 1 })
+        expect(first.isError.value).toBe(false)
+        expect(hashes.size).toBe(0)
         expect(fetchMock.mock.calls).toHaveLength(0)
     })
 
