@@ -147,6 +147,15 @@ describe('server state', () => {
         useCounter(pinia)
         expect(dehydrateState(pinia.state.value)).toEqual({ counter: { count: 3, none: null } })
 
+        // the names of the maps do not make a store of this library
+        const useOther = defineStore('other', () => ({
+            queries: ref(new Map()),
+            items: ref(new Map([[1, 'one']])),
+            hashes: ref(new Map()),
+        }))
+        useOther(pinia)
+        expect(dehydrateState(pinia.state.value).other).toBe(pinia.state.value.other)
+
         // e.g. from a serializer that keeps maps
         const { repository, request } = readyRepository(rows)
         const useStore = defineStoreRepository(repository, 'users')
@@ -155,6 +164,17 @@ describe('server state', () => {
         browser.state.value.users = { queries: new Map(queries), items: new Map(items), hashes: new Map(hashes) }
         expect(readInScope(useStore(browser)).data.value).toEqual(rows)
         expect(request).toHaveBeenCalledTimes(1)
+    })
+
+    it('finds the stores of another copy of the library', async () => {
+        // a server can bundle the app and import dehydrateState() from node_modules
+        const { repository } = readyRepository(rows)
+        const { pinia } = await renderPage(defineStoreRepository(repository, 'users'))
+        vi.resetModules()
+        const copy = await import('../src/index')
+        expect(copy.dehydrateState).not.toBe(dehydrateState)
+        expect(copy.dehydrateState(pinia.state.value)).toEqual(dehydrateState(pinia.state.value))
+        expect(copy.dehydrateState(pinia.state.value).users.hashes).toHaveLength(1)
     })
 
     it('keeps the state a Pinia plugin adds to the store', async () => {
@@ -335,6 +355,20 @@ describe('server requests', () => {
         const useOther = defineStoreRepository(repository, 'other')
         const [one, two] = await Promise.all([renderPage(useStore, as('ada')), renderPage(useOther, as('bob'))])
         expect([one.html, two.html]).toEqual(['<p>ada</p>', '<p>bob</p>'])
+    })
+
+    it.each(['fixed', 7, true, undefined, ''])('keeps the explicit key %s inside its Pinia', async (key) => {
+        const { fetch, createRepository } = userApi()
+        const useStore = defineStoreRepository(createRepository(), 'users')
+        const options = (user: string) => ({ repositoryOptions: { key, headers: { 'x-user': user } } })
+        const [ada, bob] = await Promise.all([renderPage(useStore, options('ada')), renderPage(useStore, options('bob'))])
+        expect([ada.html, bob.html]).toEqual(['<p>ada</p>', '<p>bob</p>'])
+        expect(fetch).toHaveBeenCalledTimes(2)
+
+        // one Pinia still joins its own requests by that key
+        const store = useStore(createPinia())
+        await Promise.all([1, 2].map(() => store.read({ id: 1 }, { ...options('eve'), persistence: 0 })))
+        expect(fetch).toHaveBeenCalledTimes(3)
     })
 
     it('keeps the plain key for the first Pinia and one no hash can imitate for the next', async () => {

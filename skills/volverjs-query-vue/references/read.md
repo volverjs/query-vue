@@ -64,19 +64,21 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
 - With `group: true`, a successful page and a failed page can set both `isSuccess` and `isError`.
 - With `RepositoryHttp` from `@volverjs/data` 3.x, network errors and invalid JSON surface
   as `isError: true`. With data 2.0.x the same failures can surface as `aborted: true`.
-- Throw `Error` instances in custom repositories and response adapters. Any
-  other value is wrapped in an `Error` that keeps the original in `cause`.
+- Throw `Error` instances in custom repositories and response adapters. Since 2.2.0 any
+  other value is wrapped in an `Error` that keeps the original in `cause`. In 2.1.3 a data 3
+  adapter throwing `null` can leave `error` undefined: check `isError` before using
+  `error?.message` and provide a fallback message.
 - Awaiting the action waits for its initial execution, not subsequent `autoExecute` runs.
   To keep observing automatic reads after `await`, create `read()` in component `setup()`
   or another active effect scope. Outside a scope, awaiting the initial execution normally
   stops the watchers when it settles, so later parameter edits do not trigger reads.
 - To keep automatic reads outside a scope, use `keepAlive: true`. With this option `cleanup()`
   does nothing. Call `stop()` to prevent later edits from scheduling reads without disabling
-  the query. Stopping also cancels a read still within its debounce delay, but not a request
-  in flight.
+  the query. Since 2.2.0 stopping also cancels a read still within its debounce delay, but
+  not a request in flight.
 - Calling `execute()` starts a manual read, which may use the cache, join a pending request
   or fetch again.
-- If separate requests for the same params overlap, only the latest
+- Since 2.2.0, if separate requests for the same params overlap, only the latest
   updates that query. Each caller gets independent copies of plain data, including nested
   records, parameters and metadata. Treat custom classes without `clone()` as read-only.
   A throwing getter can be omitted and a detached buffer can be `undefined` in a snapshot;

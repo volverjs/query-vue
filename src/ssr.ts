@@ -6,6 +6,15 @@ import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 type SavedRead = Pick<StoreRepositoryHash<AnyKey>, 'keys' | 'params' | 'metadata' | 'directory'> & { data?: unknown[] }
 type SavedStore = { items: [AnyKey, unknown][], hashes: [string, SavedRead][] }
 
+// Marks the hashes of a repository store. A server can load two copies of this
+// module, one in the bundle of the app, so the symbol is shared between them.
+const REPOSITORY = Symbol.for('@volverjs/query-vue')
+
+/** The map of the hashes of a store, which `dehydrateState()` recognizes. */
+export function createHashes(hashes = new Map<string, StoreRepositoryHash>()) {
+    return Object.defineProperty(hashes, REPOSITORY, { value: true })
+}
+
 // JSON turns a symbol, NaN or Infinity into null: the read would lose its rows.
 const isJsonKey = (key: unknown) => typeof key === 'string' || Number.isFinite(key)
 
@@ -34,7 +43,7 @@ export function dehydrateState(state: Record<string, StateTree>): Record<string,
     return Object.fromEntries(Object.entries(state).map(([name, store]) => {
         // `rest` is what Pinia plugins add to every store.
         const { queries, items, hashes, ...rest } = store ?? {}
-        return [name, [queries, items, hashes].every(value => value instanceof Map)
+        return [name, toRaw(hashes)?.[REPOSITORY]
             ? { ...rest, ...saveReads(toRaw(items), toRaw(hashes)) }
             : store]
     }))
@@ -63,12 +72,8 @@ export function restoreReads<TResponse>(state?: StateTree) {
 const requestScopes = new WeakMap<Pinia, string>()
 let piniaCount = 0
 
-/**
- * The prefix of the request keys of a Pinia. A repository joins requests in
- * flight by key, and a server shares it between the Pinia of every visitor. The
- * first Pinia, the only one in a browser, keeps the plain key.
- */
-export function requestScope(pinia: Pinia) {
+// The first Pinia, the only one in a browser, has no prefix.
+function requestScope(pinia: Pinia) {
     let scope = requestScopes.get(pinia)
     if (scope === undefined) {
         scope = piniaCount ? `${piniaCount}:` : ''
@@ -76,4 +81,18 @@ export function requestScope(pinia: Pinia) {
         requestScopes.set(pinia, scope)
     }
     return scope
+}
+
+/**
+ * The key of a request, to spread after the options of the caller. A repository
+ * joins requests in flight by key, and a server shares it between the Pinia of
+ * every visitor: a key, also one set by the caller, stays within its Pinia.
+ */
+export function scopeKey(pinia: Pinia, hashKey: string, key: unknown) {
+    const scope = requestScope(pinia)
+    if (!scope || key === false) {
+        return {}
+    }
+    // The repository hashes the parameters itself when the key is empty or `true`.
+    return { key: `${scope}${key && key !== true ? key : hashKey}` }
 }

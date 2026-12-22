@@ -9,9 +9,10 @@ const result = submit(payload, params, options)
 
 - `payload`: the item, an array of items, or a **`Ref`** to either. A ref enables `autoExecute`
   and two-way sync.
-- `params`: params map (or ref). A valid explicit request key (including `0`) takes
-  precedence over the payload key. A payload or recovered key takes precedence over
-  `defaultParameters`, so a default ID cannot redirect an update.
+- `params`: params map (or ref). Since 2.2.0 a valid explicit request key (including `0`)
+  takes precedence over the payload key; in 2.1.3 the payload key replaces an explicit `0`.
+  A payload or recovered key takes precedence over `defaultParameters`, so a default ID
+  cannot redirect an update.
 
 ## Create vs. update
 
@@ -82,8 +83,9 @@ async function saveUser(username: string) {
   settles, so later payload edits no longer trigger submissions.
 - To keep automatic submissions outside a scope, use `keepAlive: true`. With this option
   `cleanup()` does nothing. Call `stop()` to prevent future edits from scheduling submissions
-  without disabling the query. Stopping also cancels a save still within its debounce
-  delay, but not a request in flight.
+  without disabling the query. Since 2.2.0 stopping also cancels a save still within its
+  debounce delay, but not a request in flight. In 2.1.3 a queued POST or PUT can still run
+  after stopping.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
@@ -118,10 +120,14 @@ const { isSuccess } = submit(draft)
 
 ### Autosave and overlapping saves
 
+These rules apply since 2.2.0.
+
 - An autosave belongs to the edited draft and to the params at the time of the edit. It
   sends the current content of that draft, even if `ignoreUpdates()` shows another record.
 - As in any debounce, the last change wins. If the user edits a record and opens another
-  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first.
+  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first. If a
+  create of that record is pending, wait until it succeeds before you call it, or the
+  record is created twice. Do not repeat an unconfirmed create automatically.
 - `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
 - An autosave waits for a pending create of the same draft, then sends an update. If the
   create fails or is aborted, the waiting edit is not sent: the server may already have the

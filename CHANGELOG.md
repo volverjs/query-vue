@@ -17,13 +17,13 @@ This release adds server-side rendering and changes how overlapping reads, write
 
 - Awaited results belong to the execution you awaited. Their plain data is a copy: editing a result no longer edits the cache.
 - A draft edited during a save keeps your edits. After a create it receives only the new ID, not the fields computed by the server.
-- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. Requests in flight, and a save already waiting for a pending create, are unaffected.
+- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. If a create is pending, wait until it succeeds before you call it, or the record is created twice. Requests in flight, and a save already waiting for a pending create, are unaffected.
 - When you use `autoExecute` on a form, use one draft per destination (for example per team) and disable the save button while `isLoading`. The [submit guide](https://github.com/volverjs/query-vue/blob/main/skills/volverjs-query-vue/references/submit.md#autosave-and-overlapping-saves) lists the limits.
 - During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state.
 
 ### Fixed
 
-- Stores of different Pinia instances no longer join each other's requests through a shared repository. On a server, two visitors reading the same parameters at the same time could receive the same response, even with different `headers` in `repositoryOptions`.
+- Stores of different Pinia instances no longer join each other's requests through a shared repository. On a server, two visitors reading the same parameters at the same time could receive the same response, even with different `headers` in `repositoryOptions`. A `key` set in `repositoryOptions` stays within its Pinia too.
 - `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.

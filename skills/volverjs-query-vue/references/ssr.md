@@ -45,6 +45,8 @@ itself.
 - The page waits as long as its slowest read: set a `timeout` in the HTTP client.
 - Data follows `JSON.stringify()`: `Date` becomes a string, `Map` becomes `{}`, `BigInt` throws.
   Reads with any other item key (`symbol`, `NaN`, `Infinity`) than a string or a number are left out.
+- Do not restore the state if the browser can start with another user or other permissions: the
+  first `read()` accepts it without asking the server.
 - `defaultParameters`, `keyProperty` and `hashFunction` must match on both sides.
 - `persistence` restarts in the browser. The first hydration pass uses the restored data even with
   `persistence: 0`.
@@ -53,10 +55,10 @@ itself.
 
 ## One repository per request
 
-Stores of different Pinia instances never join each other's requests, unless you set `key` in
-`repositoryOptions`. A repository in a module is still one for the whole server. When a request
-has its own host or token, create its store first with the same name; components keep calling
-`useUsersStore()`:
+Stores of different Pinia instances never join each other's requests, not even with the same
+`key` in `repositoryOptions`. A repository in a module is still one for the whole server. When a
+request has its own host or token, create its store first with the same name; components keep
+calling `useUsersStore()`:
 
 ```ts
 export const createUsersStore = (client: HttpClient) =>

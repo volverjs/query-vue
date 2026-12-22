@@ -39,8 +39,8 @@ const { isSuccess, isError, error, errors, aborted, query, metadata } = await re
 
 - Check `!aborted && isSuccess && !isError`. Since 2.2.0 the result belongs to the DELETE you
   awaited, even if another one overlaps. The reactive fields follow the query.
-- The selection is copied at dispatch. Changing a reactive ID array while a DELETE is pending
-  cannot change which items it removes from the cache.
+- Since 2.2.0 the selection is copied at dispatch. Changing a reactive ID array while a DELETE
+  is pending cannot change which items it removes from the cache.
 - For different records, call `remove({ id })` separately without a shared `name`. A repository
   may not support cancellation, so starting a second DELETE need not stop the first.
 - Awaiting the action waits for its initial execution. Calling `execute()` starts another

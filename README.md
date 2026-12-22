@@ -795,7 +795,7 @@ Awaiting follows these rules:
 - check `!aborted && isSuccess && !isError` before using the data. An aborted execution reports its own parameters and any rows already cached for them;
 - with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
-- throw `Error` instances in custom repositories and response adapters. Any other value is wrapped in an `Error` that keeps the original in `cause`;
+- throw `Error` instances in custom repositories and response adapters. Since 2.2.0 any other value is wrapped in an `Error` that keeps the original in `cause`;
 - awaiting the action does not wait for a later `autoExecute` run. To observe later runs after `await`, create `read()` or `submit()` in an active Vue effect scope such as component `setup()`. Outside a scope, awaiting the initial execution stops the watchers when it settles unless you set `keepAlive: true`. An edit still within its debounce delay is then not sent;
 - observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
@@ -859,7 +859,7 @@ The template refs of the provider components are not awaitable. If you expose th
 - **Manual reuse:** a later `execute()` can enable the query again. Awaiting its promise or awaiting the original action again does not repeat the automatic release. For an unscoped action with `keepAlive: false`, call `cleanup()` after the last manual execution, even if you awaited the initial action.
 - **With `keepAlive: true`**, `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle to stop watching future changes without disabling the retained query.
 
-Since 2.2.0, stopping the watchers also cancels an automatic request still within its `autoExecuteDebounce` delay, whether you call `stop()` or `cleanup()` or the scope is disposed. Call `execute()` first if the last edit must be saved. A request in flight continues, and so does a save already waiting for a pending create.
+Since 2.2.0, stopping the watchers also cancels an automatic request still within its `autoExecuteDebounce` delay, whether you call `stop()` or `cleanup()` or the scope is disposed. Call `execute()` first if the last edit must be saved. If a create is pending, wait until it succeeds before you call it, or the record is created twice. A request in flight continues, and so does a save already waiting for a pending create.
 
 ## Components
 
@@ -1076,6 +1076,7 @@ onServerPrefetch(async () => {
 - Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.
 - **Items and metadata are written whole, including the fields the page does not show, and so are the parameters, `defaultParameters` included.** Return only public fields from the API, send secrets as headers, and do not keep a personal page in an HTML cache shared by its visitors.
 - Data follows the rules of `JSON.stringify()`: a `Date` becomes a string, a `Map` or a `Set` becomes `{}`, and a class instance becomes a plain object. A `BigInt` or a circular reference makes it throw. Item keys keep their type, number or string. A read with any other key (a `symbol`, `NaN`, `Infinity`) is left out.
+- The state belongs to the user of the page, and the first `read()` accepts it without asking the server. If the browser can start with another user or other permissions, do not restore it.
 - Use the same `defaultParameters`, `keyProperty` and `hashFunction` on both sides, otherwise the browser does not find the read.
 
 ### What happens in the browser
@@ -1086,7 +1087,7 @@ onServerPrefetch(async () => {
 
 ### Requests on the server
 
-Stores of different Pinia instances never join each other's requests, even when they share a repository. The exception is a `key` you set in `repositoryOptions`: it is shared by every visitor.
+Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`.
 
 A repository defined in a module is one for the whole server. If a request needs its own host or token, create its store first, with the same name. Components keep calling `useUsersStore()`:
 
@@ -1105,7 +1106,7 @@ const client = new HttpClient({
 createUsersStore(client)(pinia)
 ```
 
-If you serialize `pinia.state.value` with `JSON.stringify()` today, wrap it in `dehydrateState()` and empty the HTML cache when you deploy: the maps of the store were written as `{}`, and `read()` fails on them.
+If you serialize `pinia.state.value` with `JSON.stringify()` today, wrap it in `dehydrateState()` and empty the HTML cache when you deploy: the maps of the store were written as `{}`, and `read()` fails on them. Empty it also if you go back to an earlier version, which cannot read the new state.
 
 ## Claude Code skill
 

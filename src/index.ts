@@ -35,7 +35,7 @@ import {
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
 import { createDraftSync, isModelEcho, observeDraft } from './settlement'
-import { requestScope, restoreReads } from './ssr'
+import { createHashes, restoreReads, scopeKey } from './ssr'
 import {
     clone,
     getRandomValues,
@@ -134,7 +134,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         )
         const storeItems = ref(saved?.items ?? new Map()) as Ref<Map<unknown, TResponse>>
         const storeHashes: Ref<Map<string, StoreRepositoryHash>> = ref(
-            saved?.hashes ?? new Map(),
+            createHashes(saved?.hashes),
         )
         if (saved) {
             // Pinia would replace the maps with the JSON they were built from.
@@ -963,8 +963,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 let request: ReturnType<typeof repository.read>
                 try {
                     request = repository.read(newParams, {
-                        key: requestScope(pinia) + hashKey,
+                        key: hashKey,
                         ...repositoryReadOptions,
+                        ...scopeKey(pinia, hashKey, repositoryReadOptions?.key),
                         // without a key, a new request instead of the aborted one
                         ...(replacesAborted ? { key: false } : {}),
                     })
