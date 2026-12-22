@@ -1,4 +1,5 @@
 import type { Repository, RepositoryHttp } from '@volverjs/data'
+import type { Pinia } from 'pinia'
 import type { PropType, Raw, Ref } from 'vue'
 import type { Rows } from './publication'
 import type {
@@ -15,7 +16,7 @@ import type {
 import type { RequestLease } from './utilities'
 import { Hash } from '@volverjs/data/hash'
 import { tryOnScopeDispose, useIdle } from '@vueuse/core'
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia, skipHydrate } from 'pinia'
 import {
     computed,
     defineComponent,
@@ -24,6 +25,7 @@ import {
     markRaw,
     nextTick,
     onBeforeUnmount,
+    onServerPrefetch,
     ref,
     shallowRef,
     toRaw,
@@ -34,11 +36,13 @@ import {
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
 import { createDraftSync, isModelEcho, observeDraft } from './settlement'
+import { createHashes, isHydrating, restoreReads, scopeKey } from './ssr'
 import {
     clone,
     getRandomValues,
     initAutoExecuteReadHandlers,
     initAutoExecuteSubmitHandlers,
+    isServerRender,
     PendingRequest,
     toAwaitable,
 } from './utilities'
@@ -124,14 +128,27 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         return value !== undefined && value !== null && value !== ''
     }
 
-    return defineStore(name, () => {
+    let given: Pinia | undefined
+    const useStore = defineStore(name, () => {
+        // Inside an app getActivePinia() is the one of the app, even if useStore()
+        // received another. Pinia creates the state before it runs this setup.
+        const pinia = given && name in given.state.value ? given : getActivePinia()!
+        const saved = restoreReads<TResponse>(pinia.state.value[name])
         const storeQueries: Ref<Map<string, StoreRepositoryQuery>> = ref(
             new Map(),
         )
-        const storeItems: Ref<Map<unknown, TResponse>> = ref(new Map())
+        const storeItems = ref(saved?.items ?? new Map()) as Ref<Map<unknown, TResponse>>
         const storeHashes: Ref<Map<string, StoreRepositoryHash>> = ref(
-            new Map(),
+            createHashes(saved?.hashes),
         )
+        if (saved) {
+            // Pinia would replace the maps with the JSON they were built from.
+            [storeQueries, storeItems, storeHashes].forEach(state => skipHydrate(state))
+        }
+        // Reads rendered on the server, until a request or a reset replaces them.
+        // `read`: used by anyone. `hydrated`: used by a component that hydrates.
+        const restored = new WeakMap<StoreRepositoryHash, { read: boolean, hydrated: boolean }>()
+        saved?.hashes.forEach(entry => restored.set(entry, { read: false, hydrated: false }))
         // reads in flight by response promise, so that a read joining one
         // takes a lease on it
         const readRequests = new WeakMap<Promise<unknown>, PendingRequest>()
@@ -150,9 +167,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (!storeHash) {
                 return undefined
             }
+            const server = restored.get(toRaw(storeHash))
+            const hydrating = isHydrating()
+            if (server && (hydrating || !server.read)) {
+                // A component must hydrate with the data of its HTML, even with
+                // `persistence: 0` and after a router guard has read them.
+                server.hydrated ||= hydrating
+                setTimeout(() => {
+                    server.read = true
+                })
+                return storeHash
+            }
             const persistence = options?.persistence ?? defaultPersistence
-            // if store hash is not set
-            if (storeHash.timestamp + persistence > Date.now()) {
+            // One page shows one moment: a component that asked again during the
+            // render would write the others as loading.
+            if (storeHash.timestamp + persistence > Date.now() || isServerRender()) {
                 return storeHash
             }
             return undefined
@@ -457,7 +486,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             })
         }
 
-        const _cleanUpHashes = () => {
+        // A component can hydrate long after the first idle.
+        const _awaitsHydration = (item: StoreRepositoryHash) =>
+            restored.get(toRaw(item))?.hydrated === false && item.timestamp + defaultPersistence > Date.now()
+
+        const _cleanUpHashes = (keepRestored: boolean) => {
             // During rollback a committed page may not have its reverse link back yet.
             const retained = new Set<string>()
             for (const query of storeQueries.value.values()) {
@@ -466,7 +499,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
             }
             storeHashes.value.forEach((item, key) => {
-                if (item.storeQueries.size === 0 && !retained.has(key)) {
+                if (item.storeQueries.size === 0 && !retained.has(key) && !(keepRestored && _awaitsHydration(item))) {
                     publication.retireRead(item)
                     storeHashes.value.delete(key)
                 }
@@ -482,17 +515,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             })
         }
 
-        const cleanUp = () => {
+        const _sweep = (keepRestored: boolean) => {
             _cleanUpQueries()
-            _cleanUpHashes()
+            _cleanUpHashes(keepRestored)
             _cleanUpItems()
         }
+        const cleanUp = () => _sweep(false)
 
         if (cleanUpEvery) {
             const { idle } = useIdle(cleanUpEvery)
             watch(idle, (isIdle) => {
                 if (isIdle) {
-                    cleanUp()
+                    _sweep(true)
                 }
             })
         }
@@ -627,7 +661,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             pendingLinks.delete(name)
             query?.storeHashes.clear()
             _detachPrevious(name, previous)
-            cleanUp()
+            // A reset right after hydration must send the next request.
+            previous.forEach(key => restored.delete(_currentHash(key)!))
+            _sweep(true)
         }
 
         const _queryStatus = (storeQuery: ReturnType<typeof getQueryByName>) =>
@@ -941,6 +977,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     request = repository.read(newParams, {
                         key: hashKey,
                         ...repositoryReadOptions,
+                        ...scopeKey(pinia, hashKey, repositoryReadOptions?.key),
                         // without a key, a new request instead of the aborted one
                         ...(replacesAborted ? { key: false } : {}),
                     })
@@ -1030,9 +1067,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 },
                 setup(props, { slots, expose }) {
                     const { params, options } = toRefs(props)
+                    const action = read(params, options.value)
+                    // the HTML must show the data that the page state contains
+                    onServerPrefetch(async () => {
+                        await action
+                    })
                     // not thenable: an async function returning the component
                     // instance would resolve to the snapshot instead
-                    const { then: _then, ...toExpose } = read(params, options.value)
+                    const { then: _then, ...toExpose } = action
                     expose(toExpose)
                     onBeforeUnmount(() => {
                         toExpose.cleanup()
@@ -1087,7 +1129,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 isError: query?.isError ?? false,
                 aborted,
             })
-            const mutate = _createMutation(owner)
             // Manual and debounced executions need not run in the editor's scope.
             const editor = getCurrentScope()
             type RequestOptions = Parameters<typeof repository.create>[2]
@@ -1107,7 +1148,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 return toRaw(draft) === toRaw(other) || (draft != null && other != null
                     && [draft].flat().length === keys.length && [draft].flat().every((item, i) => keyOf(item) === keys[i]))
             }
-            const isShown = (draft: SubmitPayload | undefined) => toRaw(unref(payload)) === toRaw(draft)
             // SubmitProvider emits update:modelValue through the ref setter.
             // eslint-disable-next-line ts/no-use-before-define
             const writePayload = (value: unknown) => ignoreUpdates(() => {
@@ -1133,8 +1173,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     // Queued edits and an editor reopened later still hold this object.
                     && Reflect.set(toRaw(draft) as object, field, key))
             }
-            const recordOf = (draft: SubmitPayload | undefined) => draft && typeof draft === 'object' ? toRaw(draft) : owner
-            const creates = new WeakMap<object, ReturnType<typeof mutate>>()
+            // Only a ref can show one draft after another.
+            const recordOf = (draft: SubmitPayload | undefined) => isRef(payload) && draft && typeof draft === 'object' ? toRaw(draft) : owner
+            const mutations = new WeakMap<object, ReturnType<typeof _createMutation>>()
+            const creates = new WeakMap<object, ReturnType<ReturnType<typeof _createMutation>>>()
             const send = async (
                 data: SubmitPayload | undefined,
                 target: ParamMap | undefined,
@@ -1151,17 +1193,20 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     newParams[keyPropertyName] = keyOf(data)
                 }
                 const action = StoreRepositoryAction[unref(options.action) ?? (hasKey(data) ? 'update' : 'create')]
-                // Saving a hidden draft must not abort a write to the visible one.
-                const save = !record || isShown(record.draft) ? mutate : _createMutation(owner)
+                // New params cancel the previous request of the same draft, never the
+                // save of another one.
+                const key = recordOf(record?.draft)
+                const save = mutations.get(key) ?? _createMutation(owner)
+                mutations.set(key, save)
                 const task = save(action, newParams, () => action === StoreRepositoryAction.update
                     ? repository.update(data, newParams, requestOptions)
                     : repository.create(data, newParams, requestOptions), record && track(record.draft, data))
                 if (record && action === StoreRepositoryAction.create) {
-                    creates.set(recordOf(record.draft), task)
+                    creates.set(key, task)
                 }
                 const { aborted, query } = await task
-                if (creates.get(recordOf(record?.draft)) === task) {
-                    creates.delete(recordOf(record?.draft))
+                if (creates.get(key) === task) {
+                    creates.delete(key)
                 }
                 return executeReturn(aborted, query)
             }
@@ -1200,9 +1245,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             return
                         }
                     }
-                    // A save can replace the visible object, but not the record.
+                    // A save can replace the visible object, but not the record. The
+                    // same ID with other params is a record of another destination.
                     const live = unref(payload)
-                    await send(draft, target, requestOptions, { draft: hasKey(draft) && sameRecord(live, draft) ? live : draft })
+                    const isLive = hasKey(draft) && sameRecord(live, draft) && isModelEcho(target, unref(params))
+                    await send(draft, target, requestOptions, { draft: isLive ? live : draft })
                 }
             }
             const { stop, ignoreUpdates, execution, cancel } = initAutoExecuteSubmitHandlers(
@@ -1514,12 +1561,26 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             RemoveProvider,
         }
     })
+    return new Proxy(useStore, {
+        apply(target, self, args: Parameters<typeof useStore>) {
+            const outer = given
+            given = args[0] ?? undefined
+            try {
+                return Reflect.apply(target, self, args)
+            }
+            finally {
+                given = outer
+            }
+        },
+    })
 }
 
 export {
     StoreRepositoryAction,
     StoreRepositoryStatus,
 } from './constants'
+
+export { dehydrateState } from './ssr'
 
 export type {
     ParamMap,

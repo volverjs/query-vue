@@ -14,8 +14,11 @@ import {
 } from '@vueuse/core'
 import {
     computed,
+    hasInjectionContext,
+    inject,
     isRef,
     ref,
+    ssrContextKey,
     toRaw,
     unref,
     watch,
@@ -24,6 +27,11 @@ import {
 import { StoreRepositoryStatus } from './constants'
 import { copyData } from './copy'
 import { observeDraft } from './settlement'
+
+/** Whether a component is being rendered to HTML, by Vue's own account. */
+export function isServerRender(): boolean {
+    return hasInjectionContext() && !!inject(ssrContextKey, null)
+}
 
 export function clone<T>(value: T): T {
     return copyData(value)
@@ -285,7 +293,8 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
     const eligible = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(payload), unref(params) as ParamMap))
-    let ignoring = false
+    // Vue runs sync watchers during a server render too, but a page must not write.
+    let ignoring = isServerRender()
     const ignoreUpdates: IgnoredUpdater = (update) => {
         const previous = ignoring
         ignoring = true

@@ -514,6 +514,87 @@ describe('autosave', () => {
         }
     })
 
+    it.each(['create', 'waiting edit', 'update'])('does not cancel the save of one draft when another is saved: %s', async (kind) => {
+        const { store, create, update, respond } = fixture(`two-drafts-${kind}`)
+        const [reds, greens]: Row[] = kind === 'update'
+            ? [{ id: '17', value: '' }, { id: '42', value: '' }]
+            : [{ value: '' }, { value: '' }]
+        const draft = ref(reds)
+        const params = ref({ team: 'reds' })
+        const handle = store.submit(draft, params, { immediate: false, autoExecute: true })
+        const edit = async (value: string) => {
+            draft.value.value = value
+            await flushPromises()
+        }
+        const show = (row: Row, team: string) => handle.ignoreUpdates(() => {
+            draft.value = row
+            params.value = { team }
+        })
+        await edit('reds 1')
+        if (kind === 'waiting edit') {
+            await edit('reds 2')
+        }
+        show(greens, 'greens')
+        await edit('greens 1')
+        respond[0]({ ok: true, data: [{ ...saved, value: 'reds 1' }] })
+        respond[1]({ ok: true, data: [{ id: '42', value: 'greens 1' }] })
+        await flushPromises()
+        expect(store.getItemByKey('17').value?.value).toBe('reds 1')
+        expect(create).toHaveBeenCalledTimes(kind === 'update' ? 0 : 2)
+        if (kind === 'waiting edit') {
+            expect(update.mock.calls[0].slice(0, 2)).toMatchObject([{ id: '17', value: 'reds 2' }, { team: 'reds' }])
+        }
+        show(reds, 'reds')
+        await edit('reds 3')
+        expect(create).toHaveBeenCalledTimes(kind === 'update' ? 0 : 2)
+        expect(update.mock.lastCall?.slice(0, 2)).toMatchObject([{ id: '17', value: 'reds 3' }, { team: 'reds' }])
+        handle.stop()
+    })
+
+    it('keeps two drafts with the same ID apart when their params differ', async () => {
+        vi.useFakeTimers()
+        const { store, update, respond } = fixture('same-id')
+        const [reds, greens]: Row[] = [{ id: '17', value: '' }, { id: '17', value: '' }]
+        const draft = ref(reds)
+        const params = ref({ team: 'reds' })
+        const handle = store.submit(draft, params, { immediate: false, autoExecute: true, autoExecuteDebounce: 50 })
+        const show = (row: Row, team: string) => handle.ignoreUpdates(() => {
+            draft.value = row
+            params.value = { team }
+        })
+        try {
+            draft.value.value = 'reds'
+            await vi.advanceTimersByTimeAsync(60)
+            show(greens, 'greens')
+            draft.value.value = 'greens'
+            // back to the first draft before the save of the second starts
+            show(reds, 'reds')
+            await vi.advanceTimersByTimeAsync(60)
+            expect(update.mock.calls.map(([row, target]) => [(row as Row).value, target?.team])).toEqual([['reds', 'reds'], ['greens', 'greens']])
+            respond[1]({ ok: true, data: [{ id: '17', value: 'greens saved' }] })
+            await vi.advanceTimersByTimeAsync(0)
+            expect(draft.value).toEqual({ id: '17', value: 'reds' })
+            // the first save was not cancelled
+            respond[0]({ ok: true, data: [{ id: '17', value: 'reds saved' }] })
+            await expect(update.mock.results[0].value.responsePromise).resolves.toMatchObject({ ok: true })
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it('still cancels the previous save of the same draft when its params change', async () => {
+        const { store, respond } = fixture('same-draft')
+        const draft = ref<Row>({ ...saved })
+        const handle = store.submit(draft, {}, { immediate: false })
+        const first = handle.execute(undefined, { team: 'reds' })
+        const second = handle.execute(undefined, { team: 'greens' })
+        expect((await first).aborted).toBe(true)
+        respond[1]({ ok: true, data: [saved] })
+        expect((await second).isSuccess).toBe(true)
+    })
+
     it.each(['edit', 'ignored switch'])('uses the new ID if the create settles during the debounce: %s', async (then) => {
         vi.useFakeTimers()
         const { store, create, update, respond } = fixture(`settled-debounce-${then}`)

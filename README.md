@@ -233,7 +233,7 @@ parameters.value = {
 // `read()` will be re-executed
 ```
 
-Use `stop()` to stop watching for further parameter changes. In 2.1.3 this does not cancel a pending debounce timer or an in-flight request:
+Use `stop()` to stop watching for further parameter changes. It also cancels a read still within its debounce delay, but not an in-flight request:
 
 ```ts
 const parameters = ref({
@@ -743,9 +743,9 @@ const {
 
 Awaiting `read()`, `submit()` or `remove()` waits for the execution started by that call. Like `await execute()`, it returns a snapshot with plain values rather than refs.
 
-**In 2.1.3, this is a snapshot of the query, not a receipt for an individual request.** If two calls share a `name` or reuse one action's `execute()` concurrently, the first can report the second's success, error or data. No combination of flags can distinguish those outcomes. A repository without an abort handler can finish both requests.
+Since 2.2.0 the result belongs to the execution you awaited, even if calls overlap, share a `name` or reuse one action's `execute()`. The reactive fields of the action follow the query instead, so they can already show a later execution.
 
-The examples below assume isolated operations. For different records, create a separate action per call and omit `name`. Calls with the same action and parameters can share a cache entry even with different names. If you need individual outcomes, serialize requests that can share state, including retries, and avoid automatic re-execution while waiting.
+The server can still receive overlapping writes in any order. Wait for each write to a record before you start the next one. Create a separate action for each record: a new execution with other parameters cancels the previous request of the same action. A form is the exception: when the payload is a ref, saving one draft does not cancel the save of another draft it has shown.
 
 ```ts
 const { remove } = useUsersStore()
@@ -792,16 +792,16 @@ const {
 
 Awaiting follows these rules:
 
-- for an isolated execution, check `!aborted && isSuccess && !isError` before using its data. `aborted` describes the execution, while the other flags describe the query. In 2.1.3 a cancelled reader can see a successful cached result after switching parameters;
-- with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an isolated, ungrouped query if you need a single page's outcome;
+- check `!aborted && isSuccess && !isError` before using the data. An aborted execution reports its own parameters and any rows already cached for them;
+- with `group: true`, one page can succeed while another fails, so `isSuccess` and `isError` can both be true. Use an ungrouped query if you need a single page's outcome;
 - with `RepositoryHttp` from `@volverjs/data` 3.x, network failures and invalid JSON are errors. With data 2.0.x, the same failures during `read()` can appear as `aborted: true`;
-- throw `Error` instances in custom repositories and response adapters. In query-vue 2.1.3, a data 3 adapter that throws `null` leaves `error` undefined even though `isError` is true. Do not use the presence of `error` to detect failure;
-- awaiting the action does not wait for a later `autoExecute` run. To observe later runs after `await`, create `read()` or `submit()` in an active Vue effect scope such as component `setup()`. Outside a scope, awaiting the initial execution stops the watchers when it settles unless you set `keepAlive: true`;
+- throw `Error` instances in custom repositories and response adapters. Since 2.2.0 any other value is wrapped in an `Error` that keeps the original in `cause`;
+- awaiting the action does not wait for a later `autoExecute` run. To observe later runs after `await`, create `read()` or `submit()` in an active Vue effect scope such as component `setup()`. Outside a scope, awaiting the initial execution stops the watchers when it settles unless you set `keepAlive: true`. An edit still within its debounce delay is then not sent;
 - observe the reactive flags for automatic runs. Calling `execute()` starts a manual execution. Never call it just to wait for an in-flight submission: it can send another POST or PUT. For a manual run, keep and await the promise returned by the original `execute()` call;
 - when the call starts no execution (`immediate: false`, or `executeWhen` false at call time), it resolves at once to the current snapshot and sends no request. A named query may already have a result;
 - awaiting never starts a request, so `Promise.resolve()`, `Promise.all()` or returning the object from an `async` function do not execute the action twice.
 
-The upcoming 2.2.0 runtime changes how overlapping operations settle:
+Since 2.2.0, overlapping operations settle as follows:
 
 - When separate `read()` requests for the same parameters overlap, only the newest updates that query. An aborted caller gets the original parameters and cached rows, not its successor's data. An ungrouped read never inherits another page. Resetting a group ends it even if the same name is reused.
 - Awaited plain records, parameters and metadata are copied, including for cache hits and joined reads. Native values such as URLs, headers, dates and blobs keep their behavior. A field that cannot be read or copied does not invalidate the request. Treat opaque instances without a `clone()` method, and views on a `SharedArrayBuffer`, as read-only: they stay shared with the cache. A bulk `remove()` uses the selection at dispatch, even if the caller changes that array before the response arrives.
@@ -809,13 +809,12 @@ The upcoming 2.2.0 runtime changes how overlapping operations settle:
 - A save response cannot replace a draft edited, cleared or switched while the request was pending. A successful create can fill a missing ID on the same edited record. `SubmitProvider` emits the change through `update:modelValue`. For a new record, assign a new object rather than resetting the old one in place.
 - For `submit()`, an explicit request key (including `0`) overrides the payload key. The payload key, including a recovered ID, overrides a store default.
 - An autosave belongs to the edited draft and to its params at that time, even if `ignoreUpdates()` shows another record before it starts. As in any debounce, the last change wins: save before opening another record. It waits for a pending create of the same draft instead of creating twice. If that create fails or is aborted, the waiting edit is not sent, because the server may already have the record. This is not server-side deduplication.
+- `execute()` never waits. Disable the save button while `isLoading`: a click during a pending create sends a second one.
 - ID recovery requires a direct key field. Edit the draft in place while its create is pending: a replacement object is a new record. For arrays, custom getters or `disablePayloadSync`, merge the ID from the awaited result, or the next save creates again. Disposing the scope that created `submit()` stops form write-back, even when `execute()` ran elsewhere; the submitted object still gets its new ID.
 - Use one draft per destination. A generated ID stays on its draft, so saving that draft with other params updates the same ID there.
 - `execute(data)` writes the response into the draft unless `data` has a different key. Use another `submit()` or `disablePayloadSync` for an unrelated new record.
-- If a repository rejects with a value other than an `Error`, the action wraps it in an `Error` and preserves the original value in `cause`.
-- Stopping a `read()` or `submit()` watcher also suppresses its pending debounced callback, including on scope disposal. It does not abort in-flight requests or prevent later manual execution. With `keepAlive: true`, use `stop()` rather than `cleanup()` to stop watching.
 
-For an isolated read in component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
+In component `setup()`, keep the action to access its reactive fields after awaiting it. The snapshot does not follow later query changes:
 
 ```ts
 const users = read()
@@ -860,7 +859,7 @@ The template refs of the provider components are not awaitable. If you expose th
 - **Manual reuse:** a later `execute()` can enable the query again. Awaiting its promise or awaiting the original action again does not repeat the automatic release. For an unscoped action with `keepAlive: false`, call `cleanup()` after the last manual execution, even if you awaited the initial action.
 - **With `keepAlive: true`**, `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle to stop watching future changes without disabling the retained query.
 
-In 2.1.3, stopping watchers prevents new edits from scheduling work. Neither `stop()` nor `cleanup()` cancels an in-flight request or a callback already scheduled by `autoExecuteDebounce`. That callback can still send a request and re-enable the query. If a delayed write would be unsafe, use explicit submission instead of automatic submission.
+Since 2.2.0, stopping the watchers also cancels an automatic request still within its `autoExecuteDebounce` delay, whether you call `stop()` or `cleanup()` or the scope is disposed. Call `execute()` first if the last edit must be saved. Do not call it while a create is pending, because it sends a second one: edit the same draft in place and let the delay pass, and the autosave updates the new record when the create succeeds. This does not apply to `disablePayloadSync`, arrays, key getters and `action: 'create'`, where the draft does not become an update. A request in flight continues, and so does a save already waiting for a pending create.
 
 ## Components
 
@@ -1028,6 +1027,92 @@ const { RemoveProvider } = useUsersStore()
 ```
 
 By default `RemoveProvider` will not execute the `remove()` action immediately, but you can change this behavior with `immediate` option.
+
+## Server-side rendering
+
+Available since 2.2.0. The server renders a page with its data, `dehydrateState()` writes the state of the stores as plain JSON, and the browser resumes it without repeating the requests.
+
+On the server, create the app and its Pinia for every request:
+
+```ts
+import { dehydrateState } from '@volverjs/query-vue'
+import { createPinia } from 'pinia'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import App from './App.vue'
+
+export async function render() {
+    const pinia = createPinia()
+    const app = createSSRApp(App).use(pinia)
+    const html = await renderToString(app)
+    // After the render, when the reads have settled.
+    // The library does not escape HTML: without this, a `</script>` in the data runs code.
+    const state = JSON.stringify(dehydrateState(pinia.state.value)).replaceAll('<', '\\u003c')
+    return `<div id="app">${html}</div><script id="state" type="application/json">${state}</script>`
+}
+```
+
+In the browser, restore the state before any component or router guard calls `useStore()`. A store created earlier ignores it:
+
+```ts
+const pinia = createPinia()
+pinia.state.value = JSON.parse(document.getElementById('state')!.textContent!)
+createSSRApp(App).use(pinia).mount('#app')
+```
+
+In a component, make the server wait for the read, with `onServerPrefetch()` or with a top-level `await` inside `<Suspense>`:
+
+```ts
+const users = useUsersStore().read({ active: true })
+onServerPrefetch(async () => {
+    await users
+})
+```
+
+`ReadProvider` makes the server wait by itself. Before 2.2.0 it rendered the loading state: a page with personal data must now stay out of a shared HTML cache. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
+
+During the render `persistence` does not apply: a component uses what the page, or a router guard, has already read. A forced execution still sends its request. The cache looks only at the parameters: reads with different credentials need different stores.
+
+Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value.
+
+A server render never saves by itself: `submit()` with `autoExecute` created in a component starts watching in the browser. In a router guard it works on the server too, so do not use it there. `submit()` and `remove()` called in `setup()` run at once by default, on the server and again in the browser. Set `immediate: false` and call `execute()` from an event.
+
+### What the page contains
+
+- Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.
+- **Items and metadata are written whole, including the fields the page does not show, and so are the parameters, `defaultParameters` included.** Return only public fields from the API, send secrets as headers, and do not keep a personal page in an HTML cache shared by its visitors.
+- Data follows the rules of `JSON.stringify()`: a `Date` becomes a string, a `Map` or a `Set` becomes `{}`, and a class instance becomes a plain object. A `BigInt` or a circular reference makes it throw. Item keys keep their type, number or string. A read with any other key (a `symbol`, `NaN`, `Infinity`) is left out.
+- The state belongs to the user of the page, and the first `read()` accepts it without asking the server. If the browser can start with another user or other permissions, do not restore it.
+- Use the same `defaultParameters`, `keyProperty` and `hashFunction` on both sides, otherwise the browser does not find the read.
+
+### What happens in the browser
+
+- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`: a component that hydrates gets the data of its HTML, also after a router guard has read it. Other reads made after the first follow their `persistence` as usual. A forced execution always sends its request.
+- `persistence` counts from the browser, not from the server, so a page can stay in an HTML cache for longer than that. It starts again each time a component or a guard uses the read.
+- Restored reads belong to no query. The automatic clean up spares them until a component hydrates with them, or until `defaultPersistence` is over, so the chunk of a page can load slowly and a component can hydrate late. An explicit `cleanUp()` removes them at once. A component that hydrates after they are removed sends its request and can report a mismatch. After the hydration they follow the usual rules.
+
+### Requests on the server
+
+Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`. Load one copy of the library to create the stores: two copies do not know each other's Pinia instances, so they must not share a repository.
+
+A repository defined in a module is one for the whole server. If a request needs its own host or token, create its store first, with the same name. Components keep calling `useUsersStore()`:
+
+```ts
+// stores/users.ts
+export function createUsersStore(client: HttpClient) {
+    return defineStoreRepository(new RepositoryHttp<User>(client, 'users/:id?'), 'users')
+}
+export const useUsersStore = createUsersStore(new HttpClient({ prefix: 'https://my-domain.com' }))
+
+// server, after `app.use(pinia)` and before the render
+const client = new HttpClient({
+    prefix: 'https://my-domain.com',
+    headers: { Authorization: `Bearer ${token}` },
+})
+createUsersStore(client)(pinia)
+```
+
+If you serialize `pinia.state.value` with `JSON.stringify()` today, wrap it in `dehydrateState()` and empty the HTML cache when you deploy: the maps of the store were written as `{}`, and `read()` fails on them. Empty it also if you go back to an earlier version, which cannot read the new state.
 
 ## Claude Code skill
 
