@@ -54,11 +54,13 @@ out of a shared HTML cache.
   first `read()` accepts it without asking the server.
 - `defaultParameters`, `keyProperty` and `hashFunction` must match on both sides.
 - `persistence` restarts in the browser. A component that hydrates gets the data of its HTML even
-  with `persistence: 0`, also after a router guard has read it. Later reads ask again.
+  with `persistence: 0`, also after a router guard has read it. Other reads made after the first
+  follow their `persistence` as usual.
 - During the server render `persistence` does not apply: a component uses what the page, or a
   router guard, has already read.
-- The automatic clean up keeps restored reads for at least `defaultPersistence`, until a component
-  hydrates with them. An explicit `cleanUp()` removes them at once.
+- The automatic clean up spares restored reads until a component hydrates with them, or until
+  `defaultPersistence` is over. An explicit `cleanUp()` removes them at once. A component that
+  hydrates after that sends its request and can report a mismatch.
 
 ## One repository per request
 

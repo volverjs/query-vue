@@ -142,6 +142,20 @@ describe('server state', () => {
         })
     })
 
+    it('resumes in the Pinia it receives, inside an app that uses another one', async () => {
+        const { repository, request } = readyRepository(rows)
+        const useStore = defineStoreRepository(repository, 'users')
+        const browser = resumePinia((await renderPage(useStore)).pinia)
+        const app = createSSRApp({}).use(createPinia())
+        const store = app.runWithContext(() => useStore(browser))
+        expect(readInScope(store).data.value).toEqual(rows)
+        expect(request).toHaveBeenCalledTimes(1)
+        // the definition is still the one Pinia made
+        expect(useStore.$id).toBe('users')
+        expect(app.runWithContext(() => useStore())).not.toBe(store)
+        expect(useStore(browser)).toBe(store)
+    })
+
     it('leaves other stores alone, and a state it did not write', async () => {
         const useCounter = defineStore('counter', () => ({ count: ref(3), none: ref(null) }))
         const pinia = createPinia()
@@ -378,8 +392,10 @@ describe('server requests', () => {
         const { repository, request } = readyRepository(rows)
         const useStore = defineFresh(repository, 'users', { hashFunction: () => 1 })
         const keyWith = async (pinia: Pinia, key?: string | number) => {
-            await useStore(pinia).read({}, { persistence: 0, ...(key ? { repositoryOptions: { key } } : {}) })
-            return (request.mock.lastCall as unknown as [unknown, { key: string }])[1].key
+            const users = useStore(pinia).read({}, { persistence: 0, ...(key ? { repositoryOptions: { key } } : {}) })
+            const sent = (request.mock.lastCall as unknown as [unknown, { key: string }])[1].key
+            await users
+            return sent
         }
         const [first, second] = [createPinia(), createPinia()]
         expect(await keyWith(first)).toBe('read-1')
@@ -387,7 +403,8 @@ describe('server requests', () => {
         const scoped = await keyWith(second, 'orders')
         expect(scoped).toContain('orders')
         // a repository tells a number from a string
-        expect(await keyWith(second, 7)).not.toBe(await keyWith(second, '7'))
+        const keys = [7, '7', Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'Infinity']
+        expect(new Set(await Promise.all(keys.map(key => keyWith(second, key)))).size).toBe(keys.length)
         expect(await keyWith(second, 'orders')).toBe(scoped)
         for (const guess of ['1:orders', '1-orders', 'orders-1', '0:orders']) {
             expect(await keyWith(first, guess)).not.toBe(scoped)

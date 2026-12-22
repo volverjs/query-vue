@@ -102,6 +102,8 @@ export function scopeKey(pinia: Pinia, hashKey: string, key?: string | number | 
     if (!scope || key === false) {
         return {}
     }
+    // Quotes tell the string '7' from the number 7.
+    const own = typeof key === 'string' && key ? JSON.stringify(key) : key
     // The repository hashes the parameters itself when the key is empty or `true`.
-    return { key: scope + (key && key !== true ? JSON.stringify(key) : hashKey) }
+    return { key: `${scope}${own && own !== true ? own : hashKey}` }
 }

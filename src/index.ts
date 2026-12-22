@@ -1,4 +1,5 @@
 import type { Repository, RepositoryHttp } from '@volverjs/data'
+import type { Pinia } from 'pinia'
 import type { PropType, Raw, Ref } from 'vue'
 import type { Rows } from './publication'
 import type {
@@ -127,8 +128,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         return value !== undefined && value !== null && value !== ''
     }
 
-    return defineStore(name, () => {
-        const pinia = getActivePinia()!
+    let given: Pinia | undefined
+    const useStore = defineStore(name, () => {
+        // Inside an app getActivePinia() is the one of the app, even if useStore()
+        // received another. Pinia creates the state before it runs this setup.
+        const pinia = given && name in given.state.value ? given : getActivePinia()!
         const saved = restoreReads<TResponse>(pinia.state.value[name])
         const storeQueries: Ref<Map<string, StoreRepositoryQuery>> = ref(
             new Map(),
@@ -1554,6 +1558,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             SubmitProvider,
             RemoveProvider,
         }
+    })
+    return new Proxy(useStore, {
+        apply(target, self, args: Parameters<typeof useStore>) {
+            const outer = given
+            given = args[0] ?? undefined
+            try {
+                return Reflect.apply(target, self, args)
+            }
+            finally {
+                given = outer
+            }
+        },
     })
 }
 

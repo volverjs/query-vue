@@ -125,9 +125,10 @@ These rules apply since 2.2.0.
 - An autosave belongs to the edited draft and to the params at the time of the edit. It
   sends the current content of that draft, even if `ignoreUpdates()` shows another record.
 - As in any debounce, the last change wins. If the user edits a record and opens another
-  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first.
-- Do not call `execute()` while a create is pending: it sends a second one. Let the delay
-  pass instead. The autosave then waits for the create and updates the new record, even
+  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first, unless a
+  create is pending: see the next point.
+- Do not call `execute()` while a create is pending: it sends a second one. Edit the same draft
+  in place and let the delay pass instead. The autosave then waits for the create and updates the new record, even
   after an unmount.
 - Drafts shown one after the other by the same `submit()` save independently. New params
   cancel only the previous request of the same draft. `isLoading` and `isError` follow the
