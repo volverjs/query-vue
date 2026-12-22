@@ -96,5 +96,5 @@ export function scopeKey(pinia: Pinia, hashKey: string, key?: string | number | 
         return {}
     }
     // The repository hashes the parameters itself when the key is empty or `true`.
-    return { key: `${scope}${key && key !== true ? key : hashKey}` }
+    return { key: scope + (key && key !== true ? JSON.stringify(key) : hashKey) }
 }

@@ -859,7 +859,7 @@ The template refs of the provider components are not awaitable. If you expose th
 - **Manual reuse:** a later `execute()` can enable the query again. Awaiting its promise or awaiting the original action again does not repeat the automatic release. For an unscoped action with `keepAlive: false`, call `cleanup()` after the last manual execution, even if you awaited the initial action.
 - **With `keepAlive: true`**, `cleanup()` does nothing. Outside a scope, call `stop()` on the `read()` or `submit()` handle to stop watching future changes without disabling the retained query.
 
-Since 2.2.0, stopping the watchers also cancels an automatic request still within its `autoExecuteDebounce` delay, whether you call `stop()` or `cleanup()` or the scope is disposed. Call `execute()` first if the last edit must be saved. If a create is pending, wait until it succeeds before you call it, or the record is created twice. A request in flight continues, and so does a save already waiting for a pending create.
+Since 2.2.0, stopping the watchers also cancels an automatic request still within its `autoExecuteDebounce` delay, whether you call `stop()` or `cleanup()` or the scope is disposed. Call `execute()` first if the last edit must be saved. Do not call it while a create is pending, because it sends a second one: let the delay pass, and the autosave updates the new record when the create succeeds. A request in flight continues, and so does a save already waiting for a pending create.
 
 ## Components
 
@@ -1069,7 +1069,7 @@ onServerPrefetch(async () => {
 })
 ```
 
-`ReadProvider` makes the server wait by itself. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
+`ReadProvider` makes the server wait by itself. Before 2.2.0 it rendered the loading state: a page with personal data must now stay out of a shared HTML cache. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
 
 ### What the page contains
 

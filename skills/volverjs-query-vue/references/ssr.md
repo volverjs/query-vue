@@ -31,7 +31,8 @@ onServerPrefetch(async () => {
 ```
 
 A top-level `await users` inside `<Suspense>` works too. `ReadProvider` makes the server wait by
-itself.
+itself. Before 2.2.0 it rendered the loading state, so a page with personal data must now stay
+out of a shared HTML cache.
 
 ## Rules
 

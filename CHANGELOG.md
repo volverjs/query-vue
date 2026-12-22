@@ -17,9 +17,9 @@ This release adds server-side rendering and changes how overlapping reads, write
 
 - Awaited results belong to the execution you awaited. Their plain data is a copy: editing a result no longer edits the cache.
 - A draft edited during a save keeps your edits. After a create it receives only the new ID, not the fields computed by the server.
-- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. If a create is pending, wait until it succeeds before you call it, or the record is created twice. Requests in flight, and a save already waiting for a pending create, are unaffected.
+- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. Do not call it while a create is pending, because it sends a second one: let the delay pass, and the autosave updates the new record when the create succeeds. Requests in flight, and a save already waiting for a pending create, are unaffected.
 - When you use `autoExecute` on a form, use one draft per destination (for example per team) and disable the save button while `isLoading`. The [submit guide](https://github.com/volverjs/query-vue/blob/main/skills/volverjs-query-vue/references/submit.md#autosave-and-overlapping-saves) lists the limits.
-- During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state.
+- During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state. If you already keep such a page in an HTML cache shared by its visitors, check that the data is the same for all of them before you upgrade.
 
 ### Fixed
 

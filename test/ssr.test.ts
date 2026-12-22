@@ -377,7 +377,7 @@ describe('server requests', () => {
         const { defineStoreRepository: defineFresh } = await import('../src/index')
         const { repository, request } = readyRepository(rows)
         const useStore = defineFresh(repository, 'users', { hashFunction: () => 1 })
-        const keyWith = async (pinia: Pinia, key?: string) => {
+        const keyWith = async (pinia: Pinia, key?: string | number) => {
             await useStore(pinia).read({}, { persistence: 0, ...(key ? { repositoryOptions: { key } } : {}) })
             return (request.mock.lastCall as unknown as [unknown, { key: string }])[1].key
         }
@@ -385,7 +385,9 @@ describe('server requests', () => {
         expect(await keyWith(first)).toBe('read-1')
         expect(await keyWith(first, 'orders')).toBe('orders')
         const scoped = await keyWith(second, 'orders')
-        expect(scoped).toMatch(/orders$/)
+        expect(scoped).toContain('orders')
+        // a repository tells a number from a string
+        expect(await keyWith(second, 7)).not.toBe(await keyWith(second, '7'))
         expect(await keyWith(second, 'orders')).toBe(scoped)
         for (const guess of ['1:orders', '1-orders', 'orders-1', '0:orders']) {
             expect(await keyWith(first, guess)).not.toBe(scoped)

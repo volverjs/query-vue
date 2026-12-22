@@ -125,13 +125,15 @@ These rules apply since 2.2.0.
 - An autosave belongs to the edited draft and to the params at the time of the edit. It
   sends the current content of that draft, even if `ignoreUpdates()` shows another record.
 - As in any debounce, the last change wins. If the user edits a record and opens another
-  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first. If a
-  create of that record is pending, wait until it succeeds before you call it, or the
-  record is created twice. Do not repeat an unconfirmed create automatically.
+  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first.
+- Do not call `execute()` while a create is pending: it sends a second one. Let the delay
+  pass instead. The autosave then waits for the create and updates the new record, even
+  after an unmount.
 - `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
 - An autosave waits for a pending create of the same draft, then sends an update. If the
   create fails or is aborted, the waiting edit is not sent: the server may already have the
-  record. A later edit is saved normally. Updates never wait.
+  record. Do not repeat an unconfirmed create automatically. A later edit is saved normally.
+  Updates never wait.
 - `execute()` never waits either. Disable the save button while `isLoading`: a click during
   a pending create sends a second one, and the form takes the first one confirmed.
 - The new ID is always set on the object you passed. If you edited it during the create,
@@ -149,6 +151,8 @@ Limits to design around:
 - **Arrays, `keyProperty` getters and `disablePayloadSync`** cannot receive IDs for a draft
   edited during a create, so its next save, automatic or not, creates again. Avoid
   `autoExecute` there, or merge the IDs from the awaited result.
+- **`action: 'create'` creates on every save**, even after the first one succeeds. Use the
+  default action, or change it to `update` once the draft has its ID.
 
 `execute(data)` writes the response into the draft unless `data` has a different key. A
 trimmed payload, a partial update or a client-generated ID therefore works. The response
