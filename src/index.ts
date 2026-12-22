@@ -1183,7 +1183,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // editor switches records before the request can start.
             const prepareSave = () => {
                 const draft = unref(payload)
-                const target = { ...unref(params) as ParamMap }
+                const target = clone(unref(params) as ParamMap)
                 const requestOptions = unref(repositoryOptions) as RequestOptions
                 const create = creates.get(recordOf(draft))
                 return async () => {

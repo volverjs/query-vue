@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
 - Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
-- An autosave stays with the edited draft and its params when `ignoreUpdates()` shows another record. It waits for a pending create of the same draft instead of sending a second POST, and does not repeat an unconfirmed create.
+- An autosave stays with the edited draft and its params when `ignoreUpdates()` shows another record. It waits for a pending create of the same draft instead of sending a second POST, and does not repeat an unconfirmed create. Arrays, custom key getters and `disablePayloadSync` cannot receive the new ID, so an edit made during their create can still create twice.
 - Writable fields on sealed clones are copied without changing their descriptors.
 - `SubmitProvider` observes parent edits before the parent adopts an emitted model. Disposing the scope that created `submit()` stops form write-back, including for manual executions.
 - Primitive drafts with custom keys and drafts with unreadable optional fields no longer fail during tracking. An unreadable rejection reason no longer leaves shared readers loading.
@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A pending DELETE keeps its original selection when a reactive array changes or the repository edits its parameters. A successful save no longer inherits metadata from a previous write.
 - A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
 - `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
-- Stopping a `read()` or `submit()` watcher now prevents queued automatic requests from starting. Requests already in flight are unaffected.
+- Stopping a `read()` or `submit()` watcher now cancels automatic requests still within their debounce delay. Requests in flight, and a save already waiting for a pending create, are unaffected.
 - If a repository throws or rejects with a non-`Error` value, `read()`, `submit()` and `remove()` now expose an `Error` with the original value in `cause`. Existing errors retain their identity.
 - When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.
 - Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.

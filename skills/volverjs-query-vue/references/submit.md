@@ -131,7 +131,7 @@ const { isSuccess } = submit(draft)
   create fails or is aborted, the waiting edit is not sent: the server may already have the
   record. A later edit is saved normally. Updates never wait.
 - `execute()` never waits either. Disable the save button while `isLoading`: a click during
-  a pending create sends a second one, and the form stays on the first.
+  a pending create sends a second one, and the form takes the first one confirmed.
 - The new ID is always set on the object you passed. If you edited it during the create,
   your edits stay and fields computed by the server are not copied into it.
 

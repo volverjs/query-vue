@@ -1,3 +1,4 @@
+import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { defineStoreRepository } from '../src/index'
@@ -53,6 +54,22 @@ describe('submit destination', () => {
         respond[1]({ ok: true, data: [{ uid: 0, name: 'first' }] })
         await second
         handle.cleanup()
+    })
+
+    it('keeps nested params as they were at the edit', async () => {
+        const { store, update, respond } = fixture('nested-params')
+        const draft = ref<Row>({ ...saved })
+        const params = ref({ scope: { team: 'A' } })
+        const handle = store.submit(draft, params, { immediate: false, autoExecute: true })
+        draft.value.value = 'edited'
+        handle.ignoreUpdates(() => {
+            params.value.scope.team = 'B'
+        })
+        await flushPromises()
+        expect(update.mock.calls[0][1]?.scope).toEqual({ team: 'A' })
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        handle.stop()
     })
 
     it('writes the ID back after a one-off request override', async () => {
