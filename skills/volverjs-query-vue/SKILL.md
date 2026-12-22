@@ -11,7 +11,8 @@ description: >-
   or RepositoryHttp wired into Pinia, even if they don't name the library
   explicitly. Covers store scaffolding, the three actions and their options
   (autoExecute, group, directory, executeWhen, persistence, keepAlive…), the
-  provider components, and caching/error-handling best practices.
+  provider components, server-side rendering (dehydrateState, hydration), and
+  caching/error-handling best practices.
 ---
 
 # @volverjs/query-vue
@@ -32,6 +33,7 @@ deliberately short so it loads fast.
 - Reading, creating/updating, or deleting data via `read()`, `submit()`, `remove()`.
 - Using `ReadProvider` / `SubmitProvider` / `RemoveProvider` in templates.
 - Reasoning about caching, persistence, the item cache, error handling, or cleanup.
+- Rendering on a server and resuming the state in the browser with `dehydrateState()`.
 
 Default stack for examples: **Vue 3 SFC + `<script setup lang="ts">` + Pinia +
 `RepositoryHttp`**. Adapt if the user is on JS or a different `@volverjs/data` repository.
@@ -205,3 +207,4 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
 - `references/submit.md`: `submit()` create vs update, `action` override, payload sync /
   `disablePayloadSync`, arrays, `SubmitProvider` with `v-model`.
 - `references/remove.md`: `remove()` options, item eviction, `RemoveProvider`.
+- `references/ssr.md`: `dehydrateState()`, restoring in the browser, hydration, one repository per request.

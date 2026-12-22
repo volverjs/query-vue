@@ -1,10 +1,13 @@
 import type { Repository } from '@volverjs/data'
+import type { Pinia } from 'pinia'
 import type { Component } from 'vue'
 import { createTestingPinia } from '@pinia/testing'
 import { mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 import { beforeEach, vi } from 'vitest'
 import createFetchMock from 'vitest-fetch-mock'
 import { toRaw } from 'vue'
+import { dehydrateState } from '../src/index'
 
 /** Shared fetch mock for the test file that imports it. */
 export const fetchMock = createFetchMock(vi)
@@ -48,6 +51,22 @@ export function manualRepository<T>({ abortable = true } = {}) {
         remove: request,
     } as unknown as Repository<T>
     return { repository, respond, fail }
+}
+
+/** A repository that answers every request with its own copy of `data`. */
+export function readyRepository<T>(data: T[], metadata?: Record<string, unknown>) {
+    const request = vi.fn(() => ({
+        responsePromise: Promise.resolve({ ok: true, data: structuredClone(data), metadata }),
+    }))
+    const repository = { read: request, create: request, update: request, remove: request } as unknown as Repository<T>
+    return { repository, request }
+}
+
+/** The Pinia a browser builds from the state a server wrote in the page. */
+export function resumePinia(server: Pinia) {
+    const pinia = createPinia()
+    pinia.state.value = JSON.parse(JSON.stringify(dehydrateState(server.state.value)))
+    return pinia
 }
 
 /** The requests sent to the fetch mock so far, an aborted one included. */

@@ -1029,6 +1029,85 @@ const { RemoveProvider } = useUsersStore()
 
 By default `RemoveProvider` will not execute the `remove()` action immediately, but you can change this behavior with `immediate` option.
 
+## Server-side rendering
+
+Available from the upcoming 2.2.0. The server renders a page with its data, `dehydrateState()` writes the state of the stores as plain JSON, and the browser resumes it without repeating the requests.
+
+On the server, create the app and its Pinia for every request:
+
+```ts
+import { dehydrateState } from '@volverjs/query-vue'
+import { createPinia } from 'pinia'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import App from './App.vue'
+
+export async function render() {
+    const pinia = createPinia()
+    const app = createSSRApp(App).use(pinia)
+    const html = await renderToString(app)
+    // After the render, when the reads have settled.
+    // The library does not escape HTML: without this, a `</script>` in the data runs code.
+    const state = JSON.stringify(dehydrateState(pinia.state.value)).replaceAll('<', '\\u003c')
+    return `<div id="app">${html}</div><script id="state" type="application/json">${state}</script>`
+}
+```
+
+In the browser, restore the state before any component or router guard calls `useStore()`. A store created earlier ignores it:
+
+```ts
+const pinia = createPinia()
+pinia.state.value = JSON.parse(document.getElementById('state')!.textContent!)
+createSSRApp(App).use(pinia).mount('#app')
+```
+
+In a component, make the server wait for the read, with `onServerPrefetch()` or with a top-level `await` inside `<Suspense>`:
+
+```ts
+const users = useUsersStore().read({ active: true })
+onServerPrefetch(async () => {
+    await users
+})
+```
+
+`ReadProvider` makes the server wait by itself. A page waits as long as its slowest read, so set a `timeout` in the HTTP client. The server does not wait for any other read, which can settle after its HTML was written as loading: the browser then resumes the data and reports a hydration mismatch.
+
+### What the page contains
+
+- Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.
+- **Items and metadata are written whole, including the fields the page does not show, and so are the parameters, `defaultParameters` included.** Return only public fields from the API, send secrets as headers, and do not keep a personal page in an HTML cache shared by its visitors.
+- Data follows the rules of `JSON.stringify()`: a `Date` becomes a string, a `Map` or a `Set` becomes `{}`, and a class instance becomes a plain object. A `BigInt` or a circular reference makes it throw. Item keys keep their type, number or string. A read with any other key (a `symbol`, `NaN`, `Infinity`) is left out.
+- Use the same `defaultParameters`, `keyProperty` and `hashFunction` on both sides, otherwise the browser does not find the read.
+
+### What happens in the browser
+
+- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`, for every component of the hydration pass that first uses the read. A forced execution still sends its request.
+- `persistence` counts from the browser, not from the server, so a page can stay in an HTML cache for longer than that. It starts when a component first uses the read: a late one shows the same data as its HTML, however old.
+- Restored reads belong to no query. The automatic clean up keeps those that no component has read yet for at least `defaultPersistence`, so a component can hydrate late. An explicit `cleanUp()` removes them at once. A component that hydrates after that sends its request and can report a mismatch. Once read, they follow the usual rules.
+
+### Requests on the server
+
+Stores of different Pinia instances never join each other's requests, even when they share a repository. The exception is a `key` you set in `repositoryOptions`: it is shared by every visitor.
+
+A repository defined in a module is one for the whole server. If a request needs its own host or token, create its store first, with the same name. Components keep calling `useUsersStore()`:
+
+```ts
+// stores/users.ts
+export function createUsersStore(client: HttpClient) {
+    return defineStoreRepository(new RepositoryHttp<User>(client, 'users/:id?'), 'users')
+}
+export const useUsersStore = createUsersStore(new HttpClient({ prefix: 'https://my-domain.com' }))
+
+// server, after `app.use(pinia)` and before the render
+const client = new HttpClient({
+    prefix: 'https://my-domain.com',
+    headers: { Authorization: `Bearer ${token}` },
+})
+createUsersStore(client)(pinia)
+```
+
+If you serialize `pinia.state.value` with `JSON.stringify()` today, wrap it in `dehydrateState()` and empty the HTML cache when you deploy: the maps of the store were written as `{}`, and `read()` fails on them.
+
 ## Claude Code skill
 
 This repository ships an installable [Claude Code](https://docs.claude.com/en/docs/claude-code) skill that helps agents build Vue 3 data fetching and mutations with `@volverjs/query-vue`. It covers store scaffolding with `defineStoreRepository`, the `read`/`submit`/`remove` actions and their options, the provider components, and the caching/normalized-item-cache model.

@@ -7,8 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Server-side rendering: `dehydrateState(pinia.state.value)` returns the successful reads of every store as plain JSON. Assign the parsed state to `pinia.state.value` in the browser and the first `read()` with the same parameters has its data in the same tick, without a request, even from a page cached for longer than the persistence.
+
+### Changed
+
+- During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state.
+
 ### Fixed
 
+- Stores of different Pinia instances no longer join each other's requests through a shared repository. On a server, two visitors reading the same parameters at the same time could receive the same response, even with different `headers` in `repositoryOptions`.
 - `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.

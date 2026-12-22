@@ -15,7 +15,7 @@ import type {
 import type { RequestLease } from './utilities'
 import { Hash } from '@volverjs/data/hash'
 import { tryOnScopeDispose, useIdle } from '@vueuse/core'
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia, skipHydrate } from 'pinia'
 import {
     computed,
     defineComponent,
@@ -24,6 +24,7 @@ import {
     markRaw,
     nextTick,
     onBeforeUnmount,
+    onServerPrefetch,
     ref,
     shallowRef,
     toRaw,
@@ -34,6 +35,7 @@ import {
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
 import { createDraftSync, isModelEcho, observeDraft } from './settlement'
+import { requestScope, restoreReads } from './ssr'
 import {
     clone,
     getRandomValues,
@@ -125,13 +127,21 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
     }
 
     return defineStore(name, () => {
+        const pinia = getActivePinia()!
+        const saved = restoreReads<TResponse>(pinia.state.value[name])
         const storeQueries: Ref<Map<string, StoreRepositoryQuery>> = ref(
             new Map(),
         )
-        const storeItems: Ref<Map<unknown, TResponse>> = ref(new Map())
+        const storeItems = ref(saved?.items ?? new Map()) as Ref<Map<unknown, TResponse>>
         const storeHashes: Ref<Map<string, StoreRepositoryHash>> = ref(
-            new Map(),
+            saved?.hashes ?? new Map(),
         )
+        if (saved) {
+            // Pinia would replace the maps with the JSON they were built from.
+            [storeQueries, storeItems, storeHashes].forEach(state => skipHydrate(state))
+        }
+        // Reads rendered on the server that no component has asked for yet.
+        const restored = new WeakSet<StoreRepositoryHash>(saved?.hashes.values() ?? [])
         // reads in flight by response promise, so that a read joining one
         // takes a lease on it
         const readRequests = new WeakMap<Promise<unknown>, PendingRequest>()
@@ -149,6 +159,13 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const storeHash = storeHashes.value.get(hash)
             if (!storeHash) {
                 return undefined
+            }
+            const entry = toRaw(storeHash)
+            if (restored.has(entry)) {
+                // The whole hydration pass shows it, even with `persistence: 0`:
+                // a request sent by one component would put the others in loading.
+                setTimeout(() => restored.delete(entry))
+                return storeHash
             }
             const persistence = options?.persistence ?? defaultPersistence
             // if store hash is not set
@@ -457,7 +474,11 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             })
         }
 
-        const _cleanUpHashes = () => {
+        // A component can hydrate long after the first idle.
+        const _awaitsHydration = (item: StoreRepositoryHash) =>
+            restored.has(toRaw(item)) && item.timestamp + defaultPersistence > Date.now()
+
+        const _cleanUpHashes = (keepRestored: boolean) => {
             // During rollback a committed page may not have its reverse link back yet.
             const retained = new Set<string>()
             for (const query of storeQueries.value.values()) {
@@ -466,7 +487,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 }
             }
             storeHashes.value.forEach((item, key) => {
-                if (item.storeQueries.size === 0 && !retained.has(key)) {
+                if (item.storeQueries.size === 0 && !retained.has(key) && !(keepRestored && _awaitsHydration(item))) {
                     publication.retireRead(item)
                     storeHashes.value.delete(key)
                 }
@@ -482,17 +503,18 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             })
         }
 
-        const cleanUp = () => {
+        const _sweep = (keepRestored: boolean) => {
             _cleanUpQueries()
-            _cleanUpHashes()
+            _cleanUpHashes(keepRestored)
             _cleanUpItems()
         }
+        const cleanUp = () => _sweep(false)
 
         if (cleanUpEvery) {
             const { idle } = useIdle(cleanUpEvery)
             watch(idle, (isIdle) => {
                 if (isIdle) {
-                    cleanUp()
+                    _sweep(true)
                 }
             })
         }
@@ -627,7 +649,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             pendingLinks.delete(name)
             query?.storeHashes.clear()
             _detachPrevious(name, previous)
-            cleanUp()
+            // A reset right after hydration must send the next request.
+            previous.forEach(key => restored.delete(_currentHash(key)!))
+            _sweep(true)
         }
 
         const _queryStatus = (storeQuery: ReturnType<typeof getQueryByName>) =>
@@ -939,7 +963,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 let request: ReturnType<typeof repository.read>
                 try {
                     request = repository.read(newParams, {
-                        key: hashKey,
+                        key: requestScope(pinia) + hashKey,
                         ...repositoryReadOptions,
                         // without a key, a new request instead of the aborted one
                         ...(replacesAborted ? { key: false } : {}),
@@ -1030,9 +1054,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 },
                 setup(props, { slots, expose }) {
                     const { params, options } = toRefs(props)
+                    const action = read(params, options.value)
+                    // the HTML must show the data that the page state contains
+                    onServerPrefetch(async () => {
+                        await action
+                    })
                     // not thenable: an async function returning the component
                     // instance would resolve to the snapshot instead
-                    const { then: _then, ...toExpose } = read(params, options.value)
+                    const { then: _then, ...toExpose } = action
                     expose(toExpose)
                     onBeforeUnmount(() => {
                         toExpose.cleanup()
@@ -1520,6 +1549,8 @@ export {
     StoreRepositoryAction,
     StoreRepositoryStatus,
 } from './constants'
+
+export { dehydrateState } from './ssr'
 
 export type {
     ParamMap,

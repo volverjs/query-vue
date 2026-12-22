@@ -1,0 +1,68 @@
+# Server-side rendering
+
+Available from query-vue 2.2.0. `dehydrateState(pinia.state.value)` returns plain objects for
+`JSON.stringify()`. The browser assigns the parsed state to `pinia.state.value` and every store
+resumes its reads by itself, including stores in code-split chunks.
+
+```ts
+// server: app, router and Pinia are new for every request
+const pinia = createPinia()
+const app = createSSRApp(App).use(pinia)
+const html = await renderToString(app)
+// after the render; escaping is up to the app
+const state = JSON.stringify(dehydrateState(pinia.state.value)).replaceAll('<', '\\u003c')
+// -> <script id="state" type="application/json">${state}</script>
+
+// browser: before the first useStore(), router guards included
+const pinia = createPinia()
+pinia.state.value = JSON.parse(document.getElementById('state')!.textContent!)
+createSSRApp(App).use(pinia).mount('#app')
+```
+
+## Reading in a component
+
+The server must wait for the read, or the HTML shows it as loading:
+
+```ts
+const users = useUsersStore().read({ active: true })
+onServerPrefetch(async () => {
+  await users
+})
+```
+
+A top-level `await users` inside `<Suspense>` works too. `ReadProvider` makes the server wait by
+itself.
+
+## Rules
+
+- **Never pass `pinia.state.value` to `JSON.stringify()` directly.** The store keeps `Map`s: they
+  become `{}` and `read()` fails in the browser.
+- **Always escape `<`** (or use the escape of the server framework). The data can contain `</script>`.
+- **Items and parameters are written whole**, including fields the page does not show and
+  `defaultParameters`. Send secrets as headers. Do not put a personal page in a shared HTML cache.
+- Only successful reads are written. The browser sends failed and pending ones again, with a
+  hydration mismatch if the HTML shows the error. Do not cache such a page.
+- The page waits as long as its slowest read: set a `timeout` in the HTTP client.
+- Data follows `JSON.stringify()`: `Date` becomes a string, `Map` becomes `{}`, `BigInt` throws.
+  Reads with any other item key (`symbol`, `NaN`, `Infinity`) than a string or a number are left out.
+- `defaultParameters`, `keyProperty` and `hashFunction` must match on both sides.
+- `persistence` restarts in the browser. The first hydration pass uses the restored data even with
+  `persistence: 0`.
+- The automatic clean up keeps restored reads nobody has read yet for at least
+  `defaultPersistence`. An explicit `cleanUp()` removes them at once.
+
+## One repository per request
+
+Stores of different Pinia instances never join each other's requests, unless you set `key` in
+`repositoryOptions`. A repository in a module is still one for the whole server. When a request
+has its own host or token, create its store first with the same name; components keep calling
+`useUsersStore()`:
+
+```ts
+export const createUsersStore = (client: HttpClient) =>
+  defineStoreRepository(new RepositoryHttp<User>(client, 'users/:id?'), 'users')
+export const useUsersStore = createUsersStore(browserClient)
+
+// server, after app.use(pinia) and before the render
+createUsersStore(clientOfThisRequest)(pinia)
+```
