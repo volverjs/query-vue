@@ -9,9 +9,9 @@ const result = submit(payload, params, options)
 
 - `payload`: the item, an array of items, or a **`Ref`** to either. A ref enables `autoExecute`
   and two-way sync.
-- `params`: params map (or ref). In 2.2.0 a valid explicit request key (including `0`)
-  takes precedence over the payload key. A payload or recovered key takes precedence
-  over `defaultParameters`, so a default ID cannot redirect an update.
+- `params`: params map (or ref). A valid explicit request key (including `0`) takes
+  precedence over the payload key. A payload or recovered key takes precedence over
+  `defaultParameters`, so a default ID cannot redirect an update.
 
 ## Create vs. update
 
@@ -49,13 +49,10 @@ execute(newData, params, { signal })   // + per-call repositoryOptions
 
 ### Awaiting (since 2.1.0)
 
-`await submit(...)` waits for the POST or PUT and returns a snapshot of the query. In 2.1.3,
-if submissions overlap, the flags and `item` can come from another submission. Use separate
-unnamed actions for different records. Serialize calls that share a name, an action handle
-or the same action and parameters. Two creates with different payloads can share a cache entry.
-
-Only navigate from an isolated submission. For example, prevent another save while this one
-is pending:
+`await submit(...)` waits for the POST or PUT and returns its result. Since 2.2.0 the flags and
+`item` belong to the call you awaited, even if submissions overlap. The reactive fields follow
+the query. The server can still receive overlapping writes in any order, so prevent another
+save while one is pending:
 
 ```ts
 const { submit } = useUsersStore()
@@ -74,8 +71,7 @@ async function saveUser(username: string) {
 }
 ```
 
-- Check `aborted` before acting on `isSuccess` or `isError`. Cancellation applies to the
-  execution, while the status flags describe the query. Use `error` for details when available.
+- Check `aborted` before acting on `isSuccess` or `isError`. Use `error` for details.
 - Awaiting the action waits only for its initial execution. Calling `execute()` submits again:
   `await execute()` can send a second POST or PUT and create a duplicate record. It does not
   join a pending `autoExecute` submission. For a manual submission, call `execute()` once
@@ -86,8 +82,8 @@ async function saveUser(username: string) {
   settles, so later payload edits no longer trigger submissions.
 - To keep automatic submissions outside a scope, use `keepAlive: true`. With this option
   `cleanup()` does nothing. Call `stop()` to prevent future edits from scheduling submissions
-  without disabling the query. In 2.1.3 neither method cancels an in-flight request or a
-  pending debounce callback. A scheduled POST or PUT can still run after cleanup.
+  without disabling the query. Stopping also cancels a save still within its debounce
+  delay, but not a request in flight.
 - If the call starts nothing (`immediate: false`, or `executeWhen` false at call time), awaiting
   resolves at once to the current snapshot and sends no request.
 - Awaiting never starts a request: `Promise.resolve()`, `Promise.all()` or returning the object
@@ -104,11 +100,11 @@ async function saveUser(username: string) {
 By default, `submit()` writes the successful response back to the payload ref. This is how
 `SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
 
-In the unreleased 2.2.0 runtime, a response cannot replace a draft after a reactive edit
-or change of record. The scope that created `submit()` owns write-back, even when another
-scope calls `execute()`. Once the owner stops, the request still settles but the response
-is not written into the form: the submitted object only gets its new ID. `keepAlive` retains the query, not the editor. If a getter
-prevents deep observation, rely on the returned result instead of automatic write-back.
+Since 2.2.0 a response cannot replace a draft after a reactive edit or a change of record. The
+scope that created `submit()` owns write-back, even when another scope calls `execute()`. Once
+the owner stops, the request still settles but the response is not written into the form: the
+submitted object only gets its new ID. `keepAlive` retains the query, not the editor. If a
+getter prevents deep observation, rely on the returned result instead.
 
 ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
 is a request parameter, not a writable field. For getters and arrays, use the successful
