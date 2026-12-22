@@ -115,7 +115,7 @@ describe('result publication', () => {
         expect(page.data.value).toEqual([other])
     })
 
-    it('orders a nested read after the update that started it', async () => {
+    it('applies an update over the nested read it started, which ended first', async () => {
         const { store, repository, respond } = fixture('nested-send')
         const update = repository.update
         let nested: ReturnType<typeof store.read> | undefined
@@ -129,7 +129,7 @@ describe('result publication', () => {
         await nested
         respond[0]({ ok: true, data: [old] })
         expect((await save).item).toEqual(old)
-        expect(nested?.item.value).toEqual(saved)
+        expect(nested?.item.value).toEqual(old)
     })
 
     it('preserves cycles and shared values inside one isolated response graph', async () => {

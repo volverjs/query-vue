@@ -25,7 +25,8 @@ describe('normalized item order', () => {
     setupStoreTest()
 
     // The page stays mounted. Each later operation can fail or be swept while
-    // that page is waiting. The oracle uses start order, not completion order.
+    // that page is waiting. Every operation starts before the first one settles, so
+    // a read yields to any confirmed write: it can have seen the row before it.
     it.each(permutations([0, 1, 2, 3]).map(order => ({ order })))(
         'orders a page, update, delete and reload settling in order $order',
         async ({ order }) => {
@@ -35,13 +36,19 @@ describe('normalized item order', () => {
                 const actions = [page, store.submit(fresh), store.remove({ id: '1' }), store.read({ page: 2 })]
                 const succeeds = [true, !!(mask & 1), !!(mask & 2), !!(mask & 4)]
                 const rows = [old, fresh, undefined, { id: '1', value: 'reloaded' }]
-                let latest = -1
+                let write = -1
+                let read = -1
                 let loaded = false
                 for (const id of order) {
                     const row = rows[id]
                     if (succeeds[id]) {
                         respond[id]({ ok: true, data: row ? [row] : [] })
-                        latest = Math.max(latest, id)
+                        if (id === 1 || id === 2) {
+                            write = Math.max(write, id)
+                        }
+                        else {
+                            read = Math.max(read, id)
+                        }
                     }
                     else {
                         fail[id](new Error('Operation failed'))
@@ -51,7 +58,7 @@ describe('normalized item order', () => {
                     expect(result.isError).toBe(!succeeds[id])
                     loaded ||= id === 0
                     store.cleanUp()
-                    const expected = loaded ? rows[latest] : undefined
+                    const expected = loaded ? rows[write === -1 ? read : write] : undefined
                     expect(page.item.value, `mask ${mask}, after ${id}`).toEqual(expected)
                     expect(store.items.get('1')).toEqual(expected)
                 }
@@ -182,6 +189,61 @@ describe('normalized item order', () => {
         expect(store.items.has('1')).toBe(false)
     })
 
+    it.each(['same list', 'other page', 'detail'])('applies a confirmed write over a read that ended first: %s', async (kind) => {
+        for (const action of ['save', 'delete']) {
+            const { store, respond } = fixture(`overlap-${kind}-${action}`)
+            const page = store.read({ page: 1 }, { keepAlive: true })
+            respond[0]({ ok: true, data: [old, other] })
+            await page
+            const write = action === 'save' ? store.submit(fresh) : store.remove({ id: '1' })
+            // The server answers this read before it commits the write.
+            const read = kind === 'same list' ? page.execute(true) : store.read(kind === 'detail' ? { id: '1' } : { page: 2 }, { keepAlive: true })
+            respond[2]({ ok: true, data: [old] })
+            await read
+            respond[1]({ ok: true, data: action === 'save' ? [fresh] : [] })
+            expect((await write).isSuccess).toBe(true)
+            expect(store.getItemByKey('1').value).toEqual(action === 'save' ? fresh : undefined)
+            expect(page.data.value[0]).toEqual(action === 'save' ? fresh : kind === 'same list' ? undefined : other)
+        }
+    })
+
+    it.each(['save', 'delete'])('keeps a confirmed %s over a read already in flight', async (action) => {
+        const { store, respond } = fixture(`in-flight-${action}`)
+        const page = store.read({}, { keepAlive: true })
+        respond[0]({ ok: true, data: [old] })
+        await page
+        const write = action === 'save' ? store.submit(fresh) : store.remove({ id: '1' })
+        const reload = page.execute(true)
+        respond[1]({ ok: true, data: action === 'save' ? [fresh] : [] })
+        await write
+        respond[2]({ ok: true, data: [old] })
+        expect((await reload).data).toEqual([old])
+        expect(page.data.value).toEqual(action === 'save' ? [fresh] : [])
+        // A read that starts after the confirmation is trusted again.
+        const next = page.execute(true)
+        respond[3]({ ok: true, data: [{ id: '1', value: 'later' }] })
+        await next
+        expect(page.item.value?.value).toBe('later')
+    })
+
+    it('keeps the last write when an older one settles after a reload', async () => {
+        const { store, respond } = fixture('writes-around-read')
+        const page = store.read({}, { keepAlive: true })
+        const first = store.submit({ id: '1', value: 'first' })
+        const second = store.submit(fresh)
+        respond[2]({ ok: true, data: [fresh] })
+        await second
+        const reload = store.read({ page: 2 }, { keepAlive: true })
+        respond[3]({ ok: true, data: [fresh] })
+        await reload
+        respond[1]({ ok: true, data: [{ id: '1', value: 'first' }] })
+        await first
+        expect(reload.item.value).toEqual(fresh)
+        respond[0]({ ok: true, data: [old] })
+        await page
+        expect(page.item.value).toEqual(fresh)
+    })
+
     it('orders a delete, an overlapping reload and an old page per item', async () => {
         const { store, respond } = fixture('reload-after-delete')
         const page = store.read({ page: 1 }, { keepAlive: true })
@@ -194,7 +256,8 @@ describe('normalized item order', () => {
         store.cleanUp()
         respond[0]({ ok: true, data: [old, other] })
         await page
-        expect(page.data.value).toEqual([fresh])
-        expect(store.items.has('2')).toBe(false)
+        // The reload can have seen the row before the deletion.
+        expect(page.data.value).toEqual([])
+        expect(store.items.size).toBe(0)
     })
 })

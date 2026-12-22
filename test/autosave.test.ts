@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { effectScope, h, nextTick, ref } from 'vue'
+import { effectScope, h, nextTick, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { manualRepository, setupStoreTest } from './utils'
 
@@ -278,6 +278,23 @@ describe('autosave', () => {
         respond[1]({ ok: true, data: [{ ...saved, value: 'first edit' }] })
         await flushPromises()
         expect(draft.value).toEqual({ id: '17', value: 'last edit' })
+        handle.stop()
+    })
+
+    it('waits for the create when a synchronous watcher edits the draft as it starts', async () => {
+        const { store, create, update, respond } = fixture('sync-edit')
+        const draft = ref<Row>({ value: 'initial' })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true })
+        watch(handle.isLoading, () => {
+            draft.value.value = 'edited'
+        }, { flush: 'sync', once: true })
+        const save = handle.execute()
+        await flushPromises()
+        respond[0]({ ok: true, data: [saved] })
+        await save
+        await flushPromises()
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'edited' })
         handle.stop()
     })
 
