@@ -1,5 +1,6 @@
 import type { Pinia, StateTree } from 'pinia'
 import type { AnyKey, StoreRepositoryHash } from './types'
+import { isClient } from '@vueuse/core'
 import { getCurrentInstance, toRaw } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { getRandomValues } from './utilities'
@@ -80,12 +81,12 @@ export function isHydrating() {
 const requestScopes = new WeakMap<Pinia, string>()
 let piniaCount = 0
 
-// The first Pinia, the only one in a browser, has no prefix. The random part
-// keeps a key it sets by hand from matching the prefixed key of another one.
+// The first Pinia of a browser has no prefix. On a server the random part tells
+// apart two copies of this module, and a key set by hand from a prefixed one.
 function requestScope(pinia: Pinia) {
     let scope = requestScopes.get(pinia)
     if (scope === undefined) {
-        scope = piniaCount ? `${piniaCount}:${getRandomValues()}:` : ''
+        scope = piniaCount || !isClient ? `${piniaCount}:${getRandomValues()}:` : ''
         piniaCount++
         requestScopes.set(pinia, scope)
     }

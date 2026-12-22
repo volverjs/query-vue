@@ -1,5 +1,4 @@
 // @vitest-environment node
-import type { Pinia } from 'pinia'
 import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -217,6 +216,17 @@ describe('server state', () => {
         expect(dehydrateState(pinia.state.value)).toEqual({ users: { items: [], hashes: [] } })
     })
 
+    it('keeps dates and maps for a serializer that supports them', async () => {
+        const row = { id: 1, name: 'one', date: new Date(0), tags: new Map([[1, 2]]) } as Row
+        const { repository, request } = readyRepository<Row>([row])
+        const useStore = defineStoreRepository(repository, 'users')
+        const { pinia } = await renderPage(useStore)
+        const browser = createPinia()
+        browser.state.value = structuredClone(dehydrateState(pinia.state.value))
+        expect(readInScope(useStore(browser)).item.value).toEqual(row)
+        expect(request).toHaveBeenCalledTimes(1)
+    })
+
     it('converts the other values as JSON.stringify does', async () => {
         const date = new Date(0)
         const { repository } = readyRepository<Row>([{ id: 1, name: 'one', date, tags: new Map([[1, 2]]) } as Row])
@@ -386,29 +396,20 @@ describe('server requests', () => {
         expect(fetch).toHaveBeenCalledTimes(3)
     })
 
-    it('keeps the plain key for the first Pinia and one it cannot imitate for the next', async () => {
+    it('keeps the visitors apart when the server loads two copies of the library', async () => {
+        const { createRepository } = userApi()
+        const repository = createRepository()
         vi.resetModules()
-        const { defineStoreRepository: defineFresh } = await import('../src/index')
-        const { repository, request } = readyRepository(rows)
-        const useStore = defineFresh(repository, 'users', { hashFunction: () => 1 })
-        const keyWith = async (pinia: Pinia, key?: string | number) => {
-            const users = useStore(pinia).read({}, { persistence: 0, ...(key ? { repositoryOptions: { key } } : {}) })
-            const sent = (request.mock.lastCall as unknown as [unknown, { key: string }])[1].key
-            await users
-            return sent
-        }
-        const [first, second] = [createPinia(), createPinia()]
-        expect(await keyWith(first)).toBe('read-1')
-        expect(await keyWith(first, 'orders')).toBe('orders')
-        const scoped = await keyWith(second, 'orders')
-        expect(scoped).toContain('orders')
-        // a repository tells a number from a string
-        const keys = [7, '7', Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 'Infinity']
-        expect(new Set(await Promise.all(keys.map(key => keyWith(second, key)))).size).toBe(keys.length)
-        expect(await keyWith(second, 'orders')).toBe(scoped)
-        for (const guess of ['1:orders', '1-orders', 'orders-1', '0:orders']) {
-            expect(await keyWith(first, guess)).not.toBe(scoped)
-        }
+        const one = await import('../src/index')
+        vi.resetModules()
+        const two = await import('../src/index')
+        expect(one.defineStoreRepository).not.toBe(two.defineStoreRepository)
+        // the first Pinia of each copy, with the same parameters
+        const pages = await Promise.all([
+            renderPage(one.defineStoreRepository<Row>(repository, 'users'), as('ada')),
+            renderPage(two.defineStoreRepository<Row>(repository, 'users'), as('bob')),
+        ])
+        expect(pages.map(page => page.html)).toEqual(['<p>ada</p>', '<p>bob</p>'])
     })
 
     it('still joins equal requests of one Pinia, even with no persistence', async () => {

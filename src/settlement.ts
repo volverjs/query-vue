@@ -1,8 +1,11 @@
 import type { Ref } from 'vue'
 import type { AnyKey, StoreRepositoryHash } from './types'
 import { effectScope, toRaw, watch } from 'vue'
+import { StoreRepositoryAction } from './constants'
 
-type Confirmation<T> = { revision: number, row: T | undefined }
+// `revision`: a read when it started, a write when it was confirmed.
+// `written`: when the last confirmed write started.
+type Confirmation<T> = { revision: number, written: number, row: T | undefined }
 type Attempt = { revision: number, removed?: AnyKey[] }
 
 // A DELETE can only touch its own keys. It needs to know if a newer operation
@@ -39,8 +42,10 @@ function trackRemovals() {
     return { begin, finish, claim }
 }
 
-// Query status follows the latest attempt. Normalized rows follow the latest
-// successful operation on each key, even if its query was swept in the meantime.
+// Query status follows the latest attempt. Normalized rows follow the confirmed
+// writes in the order they started, even if a query was swept in the meantime. A
+// read yields to later reads and to any write confirmed after it started: it can
+// have seen the row before that write.
 export function createItemOrder<T>() {
     let sequence = 0
     const attempts = new WeakMap<StoreRepositoryHash, Attempt>()
@@ -87,17 +92,22 @@ export function createItemOrder<T>() {
             }
         }
     }
+    const isRead = (owner: StoreRepositoryHash) => owner.action === StoreRepositoryAction.read
     const newer = (owner: StoreRepositoryHash, key: unknown) => {
         const version = confirmed.get(key)
-        return version && version.revision > (attempts.get(owner)?.revision ?? -1) ? version : undefined
+        const latest = isRead(owner) ? version?.revision : version?.written
+        return latest !== undefined && latest > (attempts.get(owner)?.revision ?? -1) ? version : undefined
     }
     const claim = (owner: StoreRepositoryHash, key: AnyKey, row: T | undefined) => {
         const revision = attempts.get(owner)?.revision
-        if (revision === undefined || newer(owner, key) || !removals.claim(key, revision)) {
+        const read = isRead(owner)
+        if (revision === undefined || newer(owner, key) || (!read && !removals.claim(key, revision))) {
             return false
         }
-        if (oldest !== undefined && oldest < revision) {
-            confirmed.set(key, { revision, row })
+        if (oldest !== undefined) {
+            confirmed.set(key, read
+                ? { revision, written: confirmed.get(key)?.written ?? 0, row }
+                : { revision: ++sequence, written: revision, row })
         }
         return true
     }

@@ -1230,8 +1230,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const draft = unref(payload)
                 const target = clone(unref(params) as ParamMap)
                 const requestOptions = unref(repositoryOptions) as RequestOptions
-                const create = creates.get(recordOf(draft))
+                const pending = creates.get(recordOf(draft))
                 return async () => {
+                    // A synchronous watcher can edit the draft before its create is sent.
+                    const create = pending ?? creates.get(recordOf(draft))
                     if (create) {
                         // The edit waits for the new ID. It is sent with the draft's
                         // current content, so the last one waiting is enough.

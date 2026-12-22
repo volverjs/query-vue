@@ -162,7 +162,7 @@ describe('mutation settlement', () => {
             expect((await first).isSuccess).toBe(true)
             expect(second.error.value).toBe(error)
             const confirmed = action === 'remove' ? undefined : 'saved'
-            expect(live.item.value?.value, order).toBe(order === 'reload' ? 'reloaded' : confirmed)
+            expect(live.item.value?.value, order).toBe(confirmed)
         }
     })
 
@@ -235,7 +235,7 @@ describe('mutation settlement', () => {
         expect(draft.value).toEqual({ id: order[0], value: `server ${order[0]}` })
     })
 
-    it('returns a saved row without replacing a later reload of that item', async () => {
+    it('shows a saved row even if a reload of that item started later and ended first', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, 'submit-before-reload')()
         const save = store.submit({ id: '1' })
@@ -244,7 +244,7 @@ describe('mutation settlement', () => {
         await reload
         respond[0]({ ok: true, data: [{ id: '1', value: 'saved' }] })
         expect((await save).item?.value).toBe('saved')
-        expect(reload.item.value?.value).toBe('reloaded')
+        expect(reload.item.value?.value).toBe('saved')
     })
 
     it.each(['replace', 'clear', 'edit', 'rekey'])('preserves a draft changed during a pending save: %s', async (change) => {
