@@ -132,7 +132,8 @@ These rules apply since 2.2.0.
   after an unmount.
 - Drafts shown one after the other by the same `submit()` save independently. New params
   cancel only the previous request of the same draft. `isLoading` and `isError` follow the
-  last request, so await each `execute()` if you need the state of one draft.
+  last request: a failed autosave of one draft is not shown once another one succeeds. Use
+  one `submit()` per record if each error must be visible.
 - `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
 - An autosave waits for a pending create of the same draft, then sends an update. If the
   create fails or is aborted, the waiting edit is not sent: the server may already have the
