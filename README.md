@@ -1087,7 +1087,7 @@ onServerPrefetch(async () => {
 
 ### Requests on the server
 
-Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`.
+Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`. Load one copy of the library to create the stores: two copies do not know each other's Pinia instances, so they must not share a repository.
 
 A repository defined in a module is one for the whole server. If a request needs its own host or token, create its store first, with the same name. Components keep calling `useUsersStore()`:
 

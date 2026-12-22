@@ -57,7 +57,8 @@ out of a shared HTML cache.
 ## One repository per request
 
 Stores of different Pinia instances never join each other's requests, not even with the same
-`key` in `repositoryOptions`. A repository in a module is still one for the whole server. When a
+`key` in `repositoryOptions`. Two loaded copies of query-vue must not share a repository: they do
+not know each other's Pinia instances. A repository in a module is still one for the whole server. When a
 request has its own host or token, create its store first with the same name; components keep
 calling `useUsersStore()`:
 
