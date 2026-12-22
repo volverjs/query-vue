@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [2.2.0] - Unreleased
+
+This release adds server-side rendering and changes how overlapping reads, writes and form edits settle. The peer dependencies are the same as in 2.1.3. Check the points under Changed when upgrading.
 
 ### Added
 
@@ -13,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Awaited results belong to the execution you awaited. Their plain data is a copy: editing a result no longer edits the cache.
+- A draft edited during a save keeps your edits. After a create it receives only the new ID, not the fields computed by the server.
+- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. Requests in flight, and a save already waiting for a pending create, are unaffected.
+- When you use `autoExecute` on a form, use one draft per destination (for example per team) and disable the save button while `isLoading`. The [submit guide](https://github.com/volverjs/query-vue/blob/main/skills/volverjs-query-vue/references/submit.md#autosave-and-overlapping-saves) lists the limits.
 - During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state.
 
 ### Fixed
@@ -30,7 +36,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A pending DELETE keeps its original selection when a reactive array changes or the repository edits its parameters. A successful save no longer inherits metadata from a previous write.
 - A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
 - `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
-- Stopping a `read()` or `submit()` watcher now cancels automatic requests still within their debounce delay. Requests in flight, and a save already waiting for a pending create, are unaffected.
 - If a repository throws or rejects with a non-`Error` value, `read()`, `submit()` and `remove()` now expose an `Error` with the original value in `cause`. Existing errors retain their identity.
 - When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.
 - Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.
@@ -250,6 +255,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read` and `submit` actions;
 - `getQueryByName` and `getItemByKey` getters.
 
+[2.2.0]: https://github.com/volverjs/query-vue/compare/v2.1.3...v2.2.0
 [2.1.3]: https://github.com/volverjs/query-vue/compare/v2.1.2...v2.1.3
 [2.0.6]: https://github.com/volverjs/query-vue/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/volverjs/query-vue/compare/v2.0.4...v2.0.5

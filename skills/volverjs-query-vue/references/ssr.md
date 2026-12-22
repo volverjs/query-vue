@@ -1,6 +1,6 @@
 # Server-side rendering
 
-Available from query-vue 2.2.0. `dehydrateState(pinia.state.value)` returns plain objects for
+Available since query-vue 2.2.0. `dehydrateState(pinia.state.value)` returns plain objects for
 `JSON.stringify()`. The browser assigns the parsed state to `pinia.state.value` and every store
 resumes its reads by itself, including stores in code-split chunks.
 
