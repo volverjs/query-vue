@@ -2,6 +2,7 @@ import type { Pinia, StateTree } from 'pinia'
 import type { AnyKey, StoreRepositoryHash } from './types'
 import { toRaw } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
+import { getRandomValues } from './utilities'
 
 type SavedRead = Pick<StoreRepositoryHash<AnyKey>, 'keys' | 'params' | 'metadata' | 'directory'> & { data?: unknown[] }
 type SavedStore = { items: [AnyKey, unknown][], hashes: [string, SavedRead][] }
@@ -72,11 +73,12 @@ export function restoreReads<TResponse>(state?: StateTree) {
 const requestScopes = new WeakMap<Pinia, string>()
 let piniaCount = 0
 
-// The first Pinia, the only one in a browser, has no prefix.
+// The first Pinia, the only one in a browser, has no prefix. The random part
+// keeps a key it sets by hand from matching the prefixed key of another one.
 function requestScope(pinia: Pinia) {
     let scope = requestScopes.get(pinia)
     if (scope === undefined) {
-        scope = piniaCount ? `${piniaCount}:` : ''
+        scope = piniaCount ? `${piniaCount}:${getRandomValues()}:` : ''
         piniaCount++
         requestScopes.set(pinia, scope)
     }

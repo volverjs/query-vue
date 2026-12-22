@@ -1,4 +1,5 @@
 // @vitest-environment node
+import type { Pinia } from 'pinia'
 import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { createPinia, defineStore } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -371,18 +372,24 @@ describe('server requests', () => {
         expect(fetch).toHaveBeenCalledTimes(3)
     })
 
-    it('keeps the plain key for the first Pinia and one no hash can imitate for the next', async () => {
+    it('keeps the plain key for the first Pinia and one it cannot imitate for the next', async () => {
         vi.resetModules()
         const { defineStoreRepository: defineFresh } = await import('../src/index')
         const { repository, request } = readyRepository(rows)
-        const keyWith = async (hash: string) => {
-            const hashFunction = () => hash as unknown as number
-            await defineFresh(repository, 'users', { hashFunction })(createPinia()).read()
+        const useStore = defineFresh(repository, 'users', { hashFunction: () => 1 })
+        const keyWith = async (pinia: Pinia, key?: string) => {
+            await useStore(pinia).read({}, { persistence: 0, ...(key ? { repositoryOptions: { key } } : {}) })
             return (request.mock.lastCall as unknown as [unknown, { key: string }])[1].key
         }
-        const first = await keyWith('1-1')
-        expect(first).toBe('read-1-1')
-        expect(await keyWith('1')).not.toBe(first)
+        const [first, second] = [createPinia(), createPinia()]
+        expect(await keyWith(first)).toBe('read-1')
+        expect(await keyWith(first, 'orders')).toBe('orders')
+        const scoped = await keyWith(second, 'orders')
+        expect(scoped).toMatch(/orders$/)
+        expect(await keyWith(second, 'orders')).toBe(scoped)
+        for (const guess of ['1:orders', '1-orders', 'orders-1', '0:orders']) {
+            expect(await keyWith(first, guess)).not.toBe(scoped)
+        }
     })
 
     it('still joins equal requests of one Pinia, even with no persistence', async () => {
