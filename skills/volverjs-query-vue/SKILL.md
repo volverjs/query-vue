@@ -33,7 +33,7 @@ deliberately short so it loads fast.
 - Reading, creating/updating, or deleting data via `read()`, `submit()`, `remove()`.
 - Using `ReadProvider` / `SubmitProvider` / `RemoveProvider` in templates.
 - Reasoning about caching, persistence, the item cache, error handling, or cleanup.
-- Rendering on a server and resuming the state in the browser with `dehydrateState()`.
+- Rendering on a Node server and resuming the state in the browser with `dehydrateState()`.
 
 Default stack for examples: **Vue 3 SFC + `<script setup lang="ts">` + Pinia +
 `RepositoryHttp`**. Adapt if the user is on JS or a different `@volverjs/data` repository.
@@ -211,3 +211,5 @@ do not** (their default `options` set `immediate: false`): you trigger them via 
   `disablePayloadSync`, arrays, `SubmitProvider` with `v-model`.
 - `references/remove.md`: `remove()` options, item eviction, `RemoveProvider`.
 - `references/ssr.md`: `dehydrateState()`, restoring in the browser, hydration, one repository per request.
+- `references/node.md`: a complete Node server (guards, API client per request, HTML cache, failures), and
+  the stores in scripts, workers and tests without a page.

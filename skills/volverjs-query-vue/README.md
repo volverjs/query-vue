@@ -19,7 +19,7 @@ The skill is specialized for real `@volverjs/query-vue` implementation patterns:
 - **Provider components**: `ReadProvider`, `SubmitProvider`, and `RemoveProvider`, including scoped-slot usage and `v-model` payload sync.
 - **The cache model**: query tracking, params-hash request caching, the normalized item cache (`getItemByKey`, `getItemsByKeys`), and persistence windows.
 - **Lifecycle**: automatic idle `cleanUp()`, `keepAlive`, query reset, and cleanup on unmount or effect scope dispose.
-- **Server-side rendering**: `dehydrateState()`, resuming the state in the browser, and one repository per request.
+- **Server-side rendering**: `dehydrateState()`, resuming the state in the browser, one repository per request, and a complete Node server with guards, HTML cache and failures.
 - **Best practices**: error handling, reactivity preservation in templates, and avoiding common footguns.
 
 ## Usage
