@@ -6,7 +6,8 @@ Requires query-vue 2.2.0. The package is ESM only in Node: `import` it, `require
 
 ## Files
 
-The stores. The exported one serves the browser, the factory lets the server replace its client:
+The stores. The exported one serves the browser, the factory lets the server replace its client.
+The browser loads this file too, so it must not read `process.env`:
 
 ```ts
 // stores.ts
@@ -15,12 +16,11 @@ import { HttpClient, RepositoryHttp } from '@volverjs/data'
 import { defineStoreRepository } from '@volverjs/query-vue'
 
 export type User = { id: string, name: string }
-export const API = process.env.API ?? 'https://my-domain.com'
 
 export function createUsersStore(client: HttpClientInstance) {
   return defineStoreRepository(new RepositoryHttp<User>(client, 'users/:id?'), 'users')
 }
-export const useUsersStore = createUsersStore(new HttpClient({ prefix: API }))
+export const useUsersStore = createUsersStore(new HttpClient({ prefix: 'https://my-domain.com' }))
 ```
 
 The app, created for every request on the server and once in the browser:
@@ -49,12 +49,13 @@ export function createApp(state?: Record<string, StateTree>) {
       return
     }
     // outside a component, always pass the Pinia of this app
-    const { error } = await useUsersStore(pinia).read({ id: to.params.id })
+    const { isSuccess, error } = await useUsersStore(pinia).read({ id: to.params.id })
     if ((error as { response?: Response } | undefined)?.response?.status === 404) {
       return '/404'
     }
-    if (error) {
-      throw error
+    // an aborted read has no error
+    if (!isSuccess) {
+      throw error ?? new Error('The user was not read')
     }
   })
   return { app: app.use(router), router, pinia }
@@ -70,7 +71,9 @@ import { HttpClient } from '@volverjs/data'
 import { dehydrateState } from '@volverjs/query-vue'
 import { renderToString } from 'vue/server-renderer'
 import { createApp } from './app.ts'
-import { API, createUsersStore } from './stores.ts'
+import { createUsersStore } from './stores.ts'
+
+const API = process.env.API ?? 'https://my-domain.com'
 
 // A page that shows an error or a loading state must not be cached.
 function allRead(state: Record<string, StateTree>) {
@@ -90,12 +93,13 @@ export async function render(url: string, token?: string) {
   await router.push(url)
   await router.isReady()
   const html = await renderToString(app)
+  const status = Number(router.currentRoute.value.meta.status ?? 200)
   return {
     html,
     state: JSON.stringify(dehydrateState(pinia.state.value)).replaceAll('<', '\\u003c'),
-    status: Number(router.currentRoute.value.meta.status ?? 200),
-    // never cache the page of a user for the others
-    cacheable: !token && allRead(pinia.state.value),
+    status,
+    // never cache the page of a user for the others, nor a page that is not a 200
+    cacheable: !token && status === 200 && allRead(pinia.state.value),
   }
 }
 ```
@@ -150,7 +154,8 @@ app.mount('#app')
   `await`. Without it Pinia uses the last active one, which can belong to another request.
 - **Create the store of the request before `router.push()`.** Later it already exists, with the
   client of the module.
-- **Stop at a failed read in a guard.** A failed read is not cached: if the navigation goes on,
+- **Stop at a failed read in a guard**, and check `isSuccess`: with data 2.x a network failure is an
+  aborted read without an `error`. A failed read is not cached: if the navigation goes on,
   the component asks again, so the calls double and the timeouts add up.
 - **Read in a component what the page can live without.** Its failure renders the error branch,
   the page still answers 200 and `allRead()` keeps it out of the cache.
@@ -170,15 +175,17 @@ needs `window`: call `cleanUp()` in a process that lives long.
 
 ```ts
 // script.ts
+import { HttpClient } from '@volverjs/data'
 import { createPinia } from 'pinia'
-import { useUsersStore } from './stores.ts'
+import { createUsersStore } from './stores.ts'
 
-const users = useUsersStore(createPinia())
+const client = new HttpClient({ prefix: process.env.API ?? 'https://my-domain.com' })
+const users = createUsersStore(client)(createPinia())
 
 export async function loadUser(id: string) {
-  const { item, isError, error } = await users.read({ id })
-  if (isError) {
-    throw error
+  const { item, isSuccess, error } = await users.read({ id })
+  if (!isSuccess) {
+    throw error ?? new Error('The user was not read')
   }
   users.cleanUp()
   return item

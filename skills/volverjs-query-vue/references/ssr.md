@@ -57,7 +57,8 @@ out of a shared HTML cache.
   first `read()` accepts it without asking the server.
 - `defaultParameters`, `keyProperty` and `hashFunction` must match on both sides.
 - `persistence` restarts in the browser. A component that hydrates gets the data of its HTML even
-  with `persistence: 0`, also after a router guard has read it. Other reads made after the first
+  with `persistence: 0`, also after a router guard has read it, unless a newer request has replaced
+  them: then the browser reports a mismatch and shows the new data. Other reads made after the first
   follow their `persistence` as usual.
 - During the server render `persistence` does not apply: a component uses what the page, or a
   router guard, has already read.

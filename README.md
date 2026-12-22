@@ -1087,7 +1087,7 @@ A server render never saves by itself: `submit()` with `autoExecute` created in 
 
 ### What happens in the browser
 
-- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`: a component that hydrates gets the data of its HTML, also after a router guard has read it. Other reads made after the first follow their `persistence` as usual. A forced execution always sends its request.
+- The first `read()` with the same parameters has `success` and its data in the same tick. This also holds with `persistence: 0`: a component that hydrates gets the data of its HTML, also after a router guard has read it, unless a newer request has replaced them in the meantime. Other reads made after the first follow their `persistence` as usual. A forced execution always sends its request.
 - `persistence` counts from the browser, not from the server, so a page can stay in an HTML cache for longer than that. It starts again each time a component or a guard uses the read.
 - Restored reads belong to no query. The automatic clean up spares them until a component hydrates with them, or until `defaultPersistence` is over, so the chunk of a page can load slowly and a component can hydrate late. An explicit `cleanUp()` removes them at once. A component that hydrates after they are removed sends its request and can report a mismatch. After the hydration they follow the usual rules.
 
