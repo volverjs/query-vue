@@ -2,7 +2,8 @@
 
 A complete server render in Node, with router guards, one API client per request, an HTML cache
 and failures. Read `ssr.md` first: it explains what the state contains and the hydration rules.
-Requires query-vue 2.2.0. The package is ESM only in Node: `import` it, `require()` fails.
+Requires query-vue 2.2.0. The package is an ES module: `import` it. `require()` works too, on a Node
+version that can `require()` an ES module (20.19, or 22.12 and later).
 
 ## Files
 
@@ -163,10 +164,11 @@ app.mount('#app')
   failed GET by default.
 - A guard and a component that read the same parameters send one request, even with
   `persistence: 0`.
-- **Load one copy of the library.** Call `dehydrateState()` from the same bundle as the app
-  (`entry-server`), and do not share a repository between two copies.
+- **Load one copy of the library** if you can: call `dehydrateState()` from the same bundle as the
+  app (`entry-server`).
 - The library starts no timer and no listener without `window`. A server that defines a global
   `window` (jsdom, happy-dom) starts the idle clean up of every store: set `cleanUpEvery: false`.
+  There two copies of the library must not share a repository.
 
 ## Without a page: scripts, workers and tests
 

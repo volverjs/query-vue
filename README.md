@@ -1073,7 +1073,7 @@ onServerPrefetch(async () => {
 
 During the render `persistence` does not apply: a component uses what the page, or a router guard, has already read. A forced execution still sends its request. The cache looks only at the parameters: reads with different credentials need different stores.
 
-Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value.
+Reads share their items. If a component shows a field that only a later read brings, or changes, its HTML is already written: the browser reports a hydration mismatch and shows the new value. To avoid it, make in a router guard all the reads that share those items.
 
 A server render never saves by itself: `submit()` with `autoExecute` created in a component starts watching in the browser. In a router guard it works on the server too, so do not use it there. `submit()` and `remove()` called in `setup()` run at once by default, on the server and again in the browser. Set `immediate: false` and call `execute()` from an event.
 
@@ -1081,7 +1081,7 @@ A server render never saves by itself: `submit()` with `autoExecute` created in 
 
 - Only successful reads, with their items, parameters, metadata and `directory` flag. A failed or pending read is left out and the browser sends it again: if the HTML shows its error, Vue reports a hydration mismatch and renders the loading state. Do not cache such a page. Queries, `submit()` and `remove()` are never written. Other Pinia stores pass through unchanged.
 - **Items and metadata are written whole, including the fields the page does not show, and so are the parameters, `defaultParameters` included.** Return only public fields from the API, send secrets as headers, and do not keep a personal page in an HTML cache shared by its visitors.
-- Data follows the rules of `JSON.stringify()`: a `Date` becomes a string, a `Map` or a `Set` becomes `{}`, and a class instance becomes a plain object. A `BigInt` or a circular reference makes it throw. Item keys keep their type, number or string. A read with any other key (a `symbol`, `NaN`, `Infinity`) is left out.
+- Data follows the rules of `JSON.stringify()`: a `Date` becomes a string, a `Map` or a `Set` becomes `{}`, and a class instance becomes a plain object. A `BigInt` or a circular reference makes it throw. To keep dates, maps and `BigInt`, pass the result of `dehydrateState()` to a serializer that supports them, for example `stringify()` and `parse()` of [devalue](https://github.com/sveltejs/devalue), which also escapes `<` but throws on class instances. Item keys keep their type, number or string. A read with any other key (a `symbol`, `NaN`, `Infinity`) is left out.
 - The state belongs to the user of the page, and the first `read()` accepts it without asking the server. If the browser can start with another user or other permissions, do not restore it.
 - Use the same `defaultParameters`, `keyProperty` and `hashFunction` on both sides, otherwise the browser does not find the read.
 
@@ -1093,7 +1093,7 @@ A server render never saves by itself: `submit()` with `autoExecute` created in 
 
 ### Requests on the server
 
-Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`. Load one copy of the library to create the stores: two copies do not know each other's Pinia instances, so they must not share a repository.
+Stores of different Pinia instances never join each other's requests, even when they share a repository or set the same `key` in `repositoryOptions`. One exception: on a server that defines a global `window`, for example with jsdom, two loaded copies of the library must not share a repository.
 
 A repository defined in a module is one for the whole server. If a request needs its own host or token, create its store first, with the same name. Components keep calling `useUsersStore()`:
 

@@ -22,8 +22,7 @@
     "exports": {
         ".": {
             "types": "./dist/index.d.ts",
-            "import": "./dist/index.es.js",
-            "require": "./dist/index.umd.js"
+            "default": "./dist/index.es.js"
         },
         "./src/*": "./src/*",
         "./dist/*": "./dist/*"

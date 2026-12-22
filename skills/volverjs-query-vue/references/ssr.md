@@ -42,7 +42,8 @@ out of a shared HTML cache.
   browser; in a router guard it saves on the server too, so do not use it there.
 - The cache looks only at the parameters: reads with different credentials need different stores.
 - Reads share their items: a component that shows a field brought by a later read is already
-  written, and the browser reports a mismatch.
+  written, and the browser reports a mismatch. Make in a router guard all the reads that
+  share those items.
 - **Never pass `pinia.state.value` to `JSON.stringify()` directly.** The store keeps `Map`s: they
   become `{}` and `read()` fails in the browser.
 - **Always escape `<`** (or use the escape of the server framework). The data can contain `</script>`.
@@ -52,6 +53,8 @@ out of a shared HTML cache.
   hydration mismatch if the HTML shows the error. Do not cache such a page.
 - The page waits as long as its slowest read: set a `timeout` in the HTTP client.
 - Data follows `JSON.stringify()`: `Date` becomes a string, `Map` becomes `{}`, `BigInt` throws.
+  To keep them use `stringify()` and `parse()` of `devalue` on the result of `dehydrateState()`.
+  It throws on class instances, for example with the `class` option of `RepositoryHttp`.
   Reads with any other item key (`symbol`, `NaN`, `Infinity`) than a string or a number are left out.
 - Do not restore the state if the browser can start with another user or other permissions: the
   first `read()` accepts it without asking the server.
@@ -69,8 +72,7 @@ out of a shared HTML cache.
 ## One repository per request
 
 Stores of different Pinia instances never join each other's requests, not even with the same
-`key` in `repositoryOptions`. Two loaded copies of query-vue must not share a repository: they do
-not know each other's Pinia instances. A repository in a module is still one for the whole server. When a
+`key` in `repositoryOptions`. For a server with two copies of the library see `node.md`. A repository in a module is still one for the whole server. When a
 request has its own host or token, create its store first with the same name; components keep
 calling `useUsersStore()`:
 
