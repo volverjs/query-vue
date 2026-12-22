@@ -8,7 +8,9 @@ version that can `require()` an ES module (20.19, or 22.12 and later).
 ## Files
 
 The stores. The exported one serves the browser, the factory lets the server replace its client.
-The browser loads this file too, so it must not read `process.env`:
+The browser loads this file too, so it must not read `process.env`. Write the public URL of your API
+in place of `https://my-domain.com`. The `API` variable below is only for the server, and it can be
+an internal host:
 
 ```ts
 // stores.ts
@@ -186,10 +188,10 @@ const users = createUsersStore(client)(createPinia())
 
 export async function loadUser(id: string) {
   const { item, isSuccess, error } = await users.read({ id })
+  users.cleanUp()
   if (!isSuccess) {
     throw error ?? new Error('The user was not read')
   }
-  users.cleanUp()
   return item
 }
 ```
