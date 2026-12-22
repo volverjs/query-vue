@@ -83,10 +83,6 @@ export type StoreRepositorySubmitOptions<
     autoExecuteOnWindowFocus?: boolean
     autoExecuteOnDocumentVisibility?: boolean
     disablePayloadSync?: boolean
-    /** Associate a transformed, keyless execute() payload with the bound new draft. */
-    bindCreatePayload?: boolean
-    /** A queued edit could not safely reuse the confirmed create ID. No request was sent. */
-    onAutosaveSkipped?: (reason: 'target-mismatch' | 'missing-key', data: T | T[], params: ParamMap) => void
     action?: Ref<StoreRepositorySubmitAction> | StoreRepositorySubmitAction
     repositoryOptions?: Ref<RepositorySubmitOptions> | RepositorySubmitOptions
 }

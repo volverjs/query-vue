@@ -57,21 +57,23 @@ describe('autosave', () => {
         }
     })
 
-    it.each(['edit', 'replace', 'clear', 'stop', 'rekey'])('reconciles only the first queued create ID after an ignored %s', async (change) => {
+    it.each(['edit', 'replace', 'stop', 'rekey'])('reconciles only the first queued create ID after an ignored %s', async (change) => {
         const { store, create, update, respond } = fixture(`queued-first-${change}`)
         const draft = ref<Row>({ value: 'initial' })
         const handle = store.submit(draft, {}, { immediate: false, autoExecute: true })
         draft.value.value = 'queued'
-        handle.ignoreUpdates(() => {
-            if (change === 'replace') {
+        if (change === 'replace') {
+            handle.ignoreUpdates(() => {
                 draft.value = { value: 'replacement' }
-            }
-            else {
-                draft.value.value = change === 'clear' ? '' : 'unsent'
-            }
-        })
+            })
+        }
         await flushPromises()
         expect(create.mock.calls[0][0]).toEqual({ value: 'queued' })
+        if (change !== 'replace') {
+            handle.ignoreUpdates(() => {
+                draft.value.value = 'unsent'
+            })
+        }
         if (change === 'stop') {
             handle.stop()
         }
@@ -85,9 +87,6 @@ describe('autosave', () => {
         if (change === 'replace') {
             expect(draft.value).toEqual({ value: 'replacement' })
         }
-        else if (change === 'clear') {
-            expect(draft.value).toEqual({ value: '' })
-        }
         else {
             const id = change === 'rekey' ? '42' : '17'
             expect(draft.value).toEqual({ id, value: 'unsent' })
@@ -100,12 +99,11 @@ describe('autosave', () => {
         handle.cleanup()
     })
 
-    it.each(['dispose', 'destination', 'replace'])('skips ID-only write-back after a change during the request: %s', async (change) => {
+    it.each(['dispose', 'replace'])('leaves the form alone after a change during the request: %s', async (change) => {
         const { store, respond } = fixture(`queued-owner-${change}`)
         const draft = ref<Row>({ value: 'initial' })
-        const params = ref({ team: 'A' })
         const scope = effectScope()
-        const handle = scope.run(() => store.submit(draft, params, { immediate: false, autoExecute: true }))!
+        const handle = scope.run(() => store.submit(draft, {}, { immediate: false, autoExecute: true }))!
         draft.value.value = 'queued'
         handle.ignoreUpdates(() => {
             draft.value.value = 'unsent'
@@ -117,17 +115,12 @@ describe('autosave', () => {
         }
         else {
             handle.ignoreUpdates(() => {
-                if (change === 'destination') {
-                    params.value = { team: 'B' }
-                }
-                else {
-                    draft.value = { value: 'unsent' }
-                }
+                draft.value = { value: 'unsent' }
             })
         }
         respond[0]({ ok: true, data: [saved] })
         await flushPromises()
-        expect(draft.value).toEqual({ value: 'unsent' })
+        expect(draft.value).toEqual(change === 'dispose' ? { id: '17', value: 'unsent' } : { value: 'unsent' })
         expect(respond).toHaveLength(1)
         scope.stop()
     })
@@ -153,9 +146,10 @@ describe('autosave', () => {
             })
             expect(respond).toHaveLength(0)
             await vi.advanceTimersByTimeAsync(60)
-            expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'queued' })
+            // The same record is sent as it is now, always to the original target.
+            expect(update.mock.calls[0][0]).toEqual({ id: '17', value: mode === 'replace' ? 'queued' : 'ignored' })
             expect(update.mock.calls[0][1]?.target).toBe('one')
-            respond[0]({ ok: true, data: [saved] })
+            respond[0]({ ok: true, data: [{ ...saved, value: 'ignored' }] })
             await vi.advanceTimersByTimeAsync(60)
             expect(draft.value.value).toBe('ignored')
             expect(respond).toHaveLength(1)
@@ -202,64 +196,6 @@ describe('autosave', () => {
         gate.value = false
         await flushPromises()
         expect(respond).toHaveLength(0)
-        handle.stop()
-    })
-
-    it.each([0, 50])('honors stop during preparation with a delay of %i', async (delay) => {
-        vi.useFakeTimers()
-        const { store, respond } = fixture(`reentrant-stop-${delay}`)
-        const draft = ref({ ...saved })
-        let stop: () => void
-        class RequestOptions {
-            [key: string]: unknown
-
-            clone() {
-                stop()
-                return new RequestOptions()
-            }
-        }
-        const handle = store.submit(draft, {}, {
-            immediate: false,
-            autoExecute: true,
-            autoExecuteDebounce: delay,
-            repositoryOptions: new RequestOptions(),
-        })
-        stop = handle.stop
-        try {
-            draft.value.value = 'queued'
-            await vi.advanceTimersByTimeAsync(60)
-            expect(respond).toHaveLength(0)
-            const manual = handle.execute()
-            respond[0]({ ok: true, data: [saved] })
-            expect((await manual).isSuccess).toBe(true)
-        }
-        finally {
-            vi.useRealTimers()
-        }
-    })
-
-    it('only sends the latest edit if a custom clone queues a newer one', async () => {
-        const { store, update, respond } = fixture('reentrant-edit')
-        const draft = ref({ ...saved })
-        class RequestOptions {
-            [key: string]: unknown
-
-            clone() {
-                draft.value.value = 'newer'
-                return new RequestOptions()
-            }
-        }
-        const handle = store.submit(draft, {}, {
-            immediate: false,
-            autoExecute: true,
-            repositoryOptions: new RequestOptions(),
-        })
-        draft.value.value = 'first'
-        await flushPromises()
-        expect(update).toHaveBeenCalledTimes(1)
-        expect(update.mock.calls[0][0]).toEqual({ ...saved, value: 'newer' })
-        respond[0]({ ok: true, data: [draft.value] })
-        await flushPromises()
         handle.stop()
     })
 
@@ -310,7 +246,8 @@ describe('autosave', () => {
             }
             await vi.advanceTimersByTimeAsync(60)
             expect(create).toHaveBeenCalledTimes(1)
-            if (mode === 'finish') {
+            // Once its delay has elapsed a save is under way: stop() does not drop it.
+            if (mode !== 'fail') {
                 expect(update).toHaveBeenCalledTimes(1)
                 expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'last' })
                 respond[1]({ ok: true, data: [{ ...saved, value: 'last' }] })
@@ -325,30 +262,38 @@ describe('autosave', () => {
         }
     })
 
-    it.each(['success', 'failure'])('waits for the first update after ID recovery and preserves the next edit on %s', async (outcome) => {
-        const { store, create, update, respond, fail } = fixture(`sequence-${outcome}`)
+    it('sends the last edit after an update without waiting for it', async () => {
+        const { store, create, update, respond } = fixture('sequence')
         const draft = ref<Row>({ value: 'initial' })
         const handle = store.submit(draft, {}, { autoExecute: true, keepAlive: true })
         draft.value.value = 'first edit'
-        await nextTick()
+        await flushPromises()
         respond[0]({ ok: true, data: [saved] })
-        await handle
-        await nextTick()
-        expect(update).toHaveBeenCalledTimes(1)
+        await flushPromises()
         draft.value.value = 'last edit'
-        await nextTick()
-        expect(update).toHaveBeenCalledTimes(1)
-        if (outcome === 'success') {
-            respond[1]({ ok: true, data: [{ ...saved, value: 'first edit' }] })
-        }
-        else {
-            fail[1](new Error('First edit failed'))
-        }
         await flushPromises()
         expect(create).toHaveBeenCalledTimes(1)
-        expect(update.mock.calls[1][0]).toEqual({ id: '17', value: 'last edit' })
+        expect(update.mock.calls.map(([row]) => (row as Row).value)).toEqual(['first edit', 'last edit'])
         respond[2]({ ok: true, data: [{ ...saved, value: 'last edit' }] })
+        respond[1]({ ok: true, data: [{ ...saved, value: 'first edit' }] })
+        await flushPromises()
+        expect(draft.value).toEqual({ id: '17', value: 'last edit' })
         handle.stop()
+    })
+
+    it('still sends the waiting edit when the component unmounts during the create', async () => {
+        const { store, update, respond } = fixture('unmount-create')
+        const draft = ref<Row>({ value: 'initial' })
+        const scope = effectScope()
+        scope.run(() => store.submit(draft, {}, { autoExecute: true }))
+        draft.value.value = 'edited'
+        await flushPromises()
+        scope.stop()
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        expect(update.mock.calls.map(([row]) => row)).toEqual([{ id: '17', value: 'edited' }])
+        respond[1]({ ok: true, data: [saved] })
+        await flushPromises()
     })
 
     it('does not resubmit a copied model echo but still saves subsequent edits', async () => {
@@ -395,7 +340,7 @@ describe('autosave', () => {
     it.each(['empty', 'copied', 'sanitized'])('writes the ID back after an explicit %s create', async (kind) => {
         const { store, respond, update } = fixture(`manual-${kind}`)
         const draft = ref<Row | undefined>(kind === 'empty' ? undefined : { value: ' A ' })
-        const action = store.submit(draft, {}, { immediate: false, bindCreatePayload: kind === 'sanitized' })
+        const action = store.submit(draft, {}, { immediate: false })
         const input = kind === 'copied' ? { ...draft.value! } : { value: 'A' }
         const first = action.execute(input)
         respond[0]({ ok: true, data: [saved] })
@@ -436,14 +381,86 @@ describe('autosave', () => {
         expect(draft.value.id).toBe('17')
     })
 
-    it('does not bind an unrelated keyless payload without opt-in', async () => {
-        const { store, respond } = fixture('unrelated-create')
-        const draft = ref<Row>({ value: 'B' })
-        const handle = store.submit(draft, {}, { immediate: false })
-        const request = handle.execute({ value: 'A' })
+    it.each(['array', 'forced', 'single'])('does not repeat an unconfirmed create for a queued edit: %s', async (kind) => {
+        for (const outcome of ['failure', 'aborted']) {
+            const { store, create, respond, fail } = fixture(`unconfirmed-${kind}-${outcome}`)
+            const row: Row = kind === 'forced' ? { id: '17', value: 'A' } : { value: 'A' }
+            const draft = ref<Row | Row[]>(kind === 'array' ? [row] : row)
+            const handle = store.submit(draft, {}, { autoExecute: true, keepAlive: true, action: kind === 'forced' ? 'create' : undefined })
+            const edited = Array.isArray(draft.value) ? draft.value[0] : draft.value
+            edited.value = 'queued'
+            await flushPromises()
+            if (outcome === 'failure') {
+                fail[0](new Error('No confirmation'))
+            }
+            else {
+                respond[0]({ ok: false, aborted: true })
+            }
+            await handle
+            await flushPromises()
+            expect(create).toHaveBeenCalledTimes(1)
+            // A later edit is a new decision of the user, not a retry.
+            edited.value = 'corrected'
+            await flushPromises()
+            expect(create).toHaveBeenCalledTimes(2)
+            handle.stop()
+        }
+    })
+
+    it.each(['array', 'no sync'])('does not drop an edit when a confirmed create cannot set the ID: %s', async (kind) => {
+        const { store, create, respond } = fixture(`no-id-${kind}`)
+        const draft = ref<Row | Row[]>(kind === 'array' ? [{ value: 'A' }] : { value: 'A' })
+        const handle = store.submit(draft, {}, { autoExecute: true, keepAlive: true, disablePayloadSync: kind === 'no sync' })
+        const row = Array.isArray(draft.value) ? draft.value[0] : draft.value
+        row.value = 'queued'
+        await flushPromises()
+        expect(create).toHaveBeenCalledTimes(1)
         respond[0]({ ok: true, data: [saved] })
-        expect((await request).item).toEqual(saved)
-        expect(draft.value).toEqual({ value: 'B' })
+        await flushPromises()
+        expect(create).toHaveBeenCalledTimes(2)
+        expect(create.mock.calls[1][0]).toEqual(kind === 'array' ? [{ value: 'queued' }] : { value: 'queued' })
+        handle.stop()
+    })
+
+    it('still saves queued edits to a keyless resource with a forced update', async () => {
+        const { store, update, respond } = fixture('settings')
+        const draft = ref<Row>({ value: 'A' })
+        const handle = store.submit(draft, {}, { autoExecute: true, keepAlive: true, action: 'update' })
+        draft.value.value = 'queued'
+        await flushPromises()
+        respond[0]({ ok: true, data: [saved] })
+        await handle
+        await flushPromises()
+        expect(update).toHaveBeenCalledTimes(2)
+        expect(update.mock.calls[1][0]).toMatchObject({ value: 'queued' })
+        handle.stop()
+    })
+
+    it.each(['before', 'after'])('keeps the ID of a queued create if its hidden draft returns %s the response', async (when) => {
+        const { store, create, update, respond } = fixture(`restored-${when}`)
+        const draft = ref<Row>({ value: 'A' })
+        const original = draft.value
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true })
+        const show = (row: Row) => handle.ignoreUpdates(() => {
+            draft.value = row
+        })
+        draft.value.value = 'queued'
+        show({ value: 'other' })
+        await flushPromises()
+        if (when === 'before') {
+            show(original)
+        }
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        if (when === 'after') {
+            show(original)
+        }
+        const next = handle.execute()
+        expect(create).toHaveBeenCalledTimes(1)
+        expect(update.mock.calls[0][0]).toMatchObject({ id: '17' })
+        respond[1]({ ok: true, data: [saved] })
+        await next
+        handle.stop()
     })
 
     it('remembers a confirmed ID when its draft was not displayed at settlement', async () => {
@@ -462,13 +479,131 @@ describe('autosave', () => {
         await second
     })
 
-    it('does not attach a generated ID after clearing a form with nonempty defaults', async () => {
-        const { store, respond } = fixture('clear-defaults')
+    it.each(['field', 'form'])('distinguishes an emptied %s during a create', async (kind) => {
+        const { store, respond } = fixture(`emptied-${kind}`)
         const draft = ref<Row>({ value: 'A', quantity: 1 })
         const save = store.submit(draft)
-        Object.assign(draft.value, { value: '', quantity: 1 })
+        Object.assign(draft.value, { value: '', quantity: kind === 'field' ? 1 : undefined })
         respond[0]({ ok: true, data: [saved] })
         await save
-        expect(draft.value).toEqual({ value: '', quantity: 1 })
+        expect(draft.value.id).toBe(kind === 'field' ? '17' : undefined)
+        expect(draft.value.value).toBe('')
+    })
+
+    it('saves the edit to A when the user moves on while it waits for the create', async () => {
+        vi.useFakeTimers()
+        const { store, create, update, respond } = fixture('next-record')
+        const draft = ref<Row>({ value: 'A' })
+        const handle = store.submit(draft, {}, { autoExecute: true, autoExecuteDebounce: 50, keepAlive: true })
+        try {
+            for (const edit of ['edited A', 'last A']) {
+                draft.value.value = edit
+                await vi.advanceTimersByTimeAsync(60)
+            }
+            draft.value = { id: '42', value: 'B' }
+            respond[0]({ ok: true, data: [saved] })
+            await vi.advanceTimersByTimeAsync(60)
+            expect(create).toHaveBeenCalledTimes(1)
+            expect(update.mock.calls.map(([row]) => row)).toEqual(expect.arrayContaining([{ id: '17', value: 'last A' }, { id: '42', value: 'B' }]))
+            expect(update).toHaveBeenCalledTimes(2)
+            expect(draft.value).toEqual({ id: '42', value: 'B' })
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['edit', 'ignored switch'])('uses the new ID if the create settles during the debounce: %s', async (then) => {
+        vi.useFakeTimers()
+        const { store, create, update, respond } = fixture(`settled-debounce-${then}`)
+        const draft = ref<Row>({ value: 'A' })
+        const handle = store.submit(draft, {}, { autoExecute: true, autoExecuteDebounce: 50, keepAlive: true })
+        try {
+            draft.value.value = 'edited A'
+            respond[0]({ ok: true, data: [saved] })
+            await vi.advanceTimersByTimeAsync(1)
+            if (then === 'ignored switch') {
+                handle.ignoreUpdates(() => {
+                    draft.value = { id: '42', value: 'B' }
+                })
+            }
+            await vi.advanceTimersByTimeAsync(60)
+            expect(create).toHaveBeenCalledTimes(1)
+            expect(update.mock.calls.map(([row]) => row)).toEqual([{ id: '17', value: 'edited A' }])
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it('never sends the params of the next record with the previous draft', async () => {
+        const { store, update, respond } = fixture('route-change')
+        const draft = ref<Row>({ ...saved })
+        const params = ref<{ id?: string }>({ id: '17' })
+        const handle = store.submit(draft, params, { immediate: false, autoExecute: true })
+        draft.value.value = 'edited A'
+        params.value = { id: '42' }
+        draft.value = { id: '42', value: 'B' }
+        await flushPromises()
+        expect(update.mock.calls.map(([row, target]) => [(row as Row).id, target?.id])).toEqual([['42', '42']])
+        respond[0]({ ok: true, data: [draft.value] })
+        await flushPromises()
+        handle.stop()
+    })
+
+    it('does not reopen an editor closed while an autosave was queued', async () => {
+        const { store, update, respond } = fixture('closed-editor')
+        const draft = ref<Row | undefined>({ ...saved })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true })
+        draft.value!.value = 'queued'
+        handle.ignoreUpdates(() => {
+            draft.value = undefined
+        })
+        await flushPromises()
+        expect(update.mock.calls[0][0]).toEqual({ id: '17', value: 'queued' })
+        respond[0]({ ok: true, data: [saved] })
+        await flushPromises()
+        expect(draft.value).toBeUndefined()
+        handle.stop()
+    })
+
+    it.each(['before', 'after'])('still saves a queued edit if a partial update settles %s the debounce', async (when) => {
+        vi.useFakeTimers()
+        const { store, update, respond } = fixture(`partial-${when}`)
+        const draft = ref<Row>({ ...saved })
+        const handle = store.submit(draft, {}, { immediate: false, autoExecute: true, autoExecuteDebounce: 50 })
+        try {
+            draft.value.value = 'edited'
+            void handle.execute({ id: '17', value: 'A', quantity: 2 })
+            const settle = () => respond[0]({ ok: true, data: [{ ...saved, quantity: 2 }] })
+            if (when === 'before') {
+                settle()
+            }
+            await vi.advanceTimersByTimeAsync(60)
+            expect(update.mock.calls.map(([row]) => (row as Row).value)).toEqual(['A', 'edited'])
+            if (when === 'after') {
+                settle()
+            }
+            respond[1]({ ok: true, data: [{ ...saved, value: 'edited' }] })
+            await vi.advanceTimersByTimeAsync(60)
+            expect(draft.value.value).toBe('edited')
+        }
+        finally {
+            handle.stop()
+            vi.useRealTimers()
+        }
+    })
+
+    it('writes back a create whose payload carries a client-generated ID', async () => {
+        const { store, create, respond } = fixture('client-id')
+        const draft = ref<Row>({ value: 'A' })
+        const handle = store.submit(draft, {}, { immediate: false, action: 'create' })
+        const save = handle.execute({ ...draft.value, id: '17' })
+        expect(create).toHaveBeenCalledTimes(1)
+        respond[0]({ ok: true, data: [saved] })
+        await save
+        expect(draft.value).toEqual(saved)
     })
 })

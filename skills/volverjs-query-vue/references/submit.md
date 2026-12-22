@@ -106,49 +106,53 @@ By default, `submit()` writes the successful response back to the payload ref. T
 
 In the unreleased 2.2.0 runtime, a response cannot replace a draft after a reactive edit
 or change of record. The scope that created `submit()` owns write-back, even when another
-scope calls `execute()`. Once the owner stops, the request still settles but no response
-or ID is written into the form. `keepAlive` retains the query, not the editor. If a getter
+scope calls `execute()`. Once the owner stops, the request still settles but the response
+is not written into the form: the submitted object only gets its new ID. `keepAlive` retains the query, not the editor. If a getter
 prevents deep observation, rely on the returned result instead of automatic write-back.
 
 ID recovery requires a direct field such as `keyProperty: 'id'`. A named getter's `name`
 is a request parameter, not a writable field. For getters and arrays, use the successful
 call's returned data. Replace the ref's value to start a new record.
 
-An autosave captures the eligible edit and its destination before the debounce delay.
-Switching to an ineligible record through `ignoreUpdates()` does not cancel or redirect
-that edit. A normal change that closes the gate, or `stop()`, cancels queued work.
-If the original object changes in place before a queued create starts, only the generated
-ID is applied to it. Replacing the object starts another draft, even if its fields match.
-On one action, a queued edit to the same draft waits for a pending create. If the create
-fails or is aborted, check the server before retrying: there is no automatic retry.
-
-A generated ID belongs to the destination that returned it. The comparison includes
-parameters after applying store defaults and the repository options. Even a change to
-a per-request option such as a timeout can prevent automatic reuse. Keep these options
-stable, and use a separate draft for a different destination. When a manual call would
-infer an ID from another destination, it returns an error without sending a request.
-A separate payload with an explicit ID is the caller's responsibility.
-
-Binary views are compared by type and visible bytes, maps and sets by entries in
-iteration order. Prefer plain data for the destination. Copies of opaque values such
-as blobs or custom class instances cannot always be matched safely.
-
-Use `onAutosaveSkipped(reason, data, params)` to retain an unsent edit. `target-mismatch`
-means the destination differs; `missing-key` means there is no safe way to apply the
-confirmed ID (for example a custom getter). Neither case sends a request or changes
-the outcome of the original save. Verify the destination and merge the confirmed ID
-into the correct field before explicitly saving the edit.
-
-For a new record, `execute({ ...draft.value })` can write back to the same draft. If you
-transform a keyless payload before sending it, set `bindCreatePayload: true` on `submit()`
-only when that action always saves the bound record. Otherwise a different keyless object
-is treated as unrelated. `disablePayloadSync: true` still takes precedence.
-
 ```ts
 const draft = ref<User>({ username: 'ada' })
 const { isSuccess } = submit(draft)
 // after success: draft.value.id is populated from the response
 ```
+
+### Autosave and overlapping saves
+
+- An autosave belongs to the edited draft and to the params at the time of the edit. It
+  sends the current content of that draft, even if `ignoreUpdates()` shows another record.
+- As in any debounce, the last change wins. If the user edits a record and opens another
+  within `autoExecuteDebounce`, only the last one is saved. Call `execute()` first.
+- `executeWhen`, `stop()` and unmounting can cancel a save only within that delay.
+- An autosave waits for a pending create of the same draft, then sends an update. If the
+  create fails or is aborted, the waiting edit is not sent: the server may already have the
+  record. A later edit is saved normally. Updates never wait.
+- `execute()` never waits either. Disable the save button while `isLoading`: a click during
+  a pending create sends a second one, and the form stays on the first.
+- The new ID is always set on the object you passed. If you edited it during the create,
+  your edits stay and fields computed by the server are not copied into it.
+
+Limits to design around:
+
+- **One draft per destination.** A generated ID stays on the draft. If you save the same
+  draft with other params (for example another team), the update uses that ID there.
+- **Edit the draft in place while a create is pending.** A replacement such as
+  `draft.value = { ...draft.value }` is a new record and creates a second one.
+- **Assign a new object to start a new record.** A form reset in place during a create is
+  recognized only if every field is empty. For the same reason, emptying every field during
+  a create does not keep its ID.
+- **Arrays, `keyProperty` getters and `disablePayloadSync`** cannot receive IDs for a draft
+  edited during a create, so its next save, automatic or not, creates again. Avoid
+  `autoExecute` there, or merge the IDs from the awaited result.
+
+`execute(data)` writes the response into the draft unless `data` has a different key. A
+trimmed payload, a partial update or a client-generated ID therefore works. The response
+replaces the draft, and a queued autosave still sends the draft as it was edited: apply a
+partial change to the draft too. To save an unrelated new record without touching the form,
+use another `submit()` or `disablePayloadSync: true`.
 
 `SubmitProvider` keeps watching the parent record until the parent adopts the saved model.
 It recognizes the last two outstanding plain model updates, including equivalent copies,
@@ -181,9 +185,6 @@ submit(payload, params, {
   /* Re-submit on window focus / visibility. Default false. */
   autoExecuteOnWindowFocus: false,
   autoExecuteOnDocumentVisibility: false,
-
-  /* In 2.2.0: receive the reason, queued payload and effective parameters of a skipped edit. */
-  onAutosaveSkipped: undefined,
 
   /* Don't write the response back into a ref payload. Default false. */
   disablePayloadSync: false,

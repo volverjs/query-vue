@@ -33,7 +33,7 @@ import {
 } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
 import { createPublication } from './publication'
-import { createDraftOrder, isModelEcho, observeDraft } from './settlement'
+import { createDraftSync, isModelEcho, observeDraft } from './settlement'
 import {
     clone,
     getRandomValues,
@@ -162,7 +162,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         type QueryOwner = { name: string, link?: StoreRepositoryQuery, stop?: () => void }
         const publication = createPublication(storeItems, storeHashes, keyPropertyName)
         const _currentHash = publication.current
-        const drafts = createDraftOrder<TResponse>()
+        const syncDraft = createDraftSync<TResponse>()
         const groups = new WeakMap<Set<string>, symbol>()
         const pendingLinks = new Map<string, { owner: QueryOwner, query: StoreRepositoryQuery }>()
         const _linkedHashes = (name: string) =>
@@ -711,7 +711,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 action: StoreRepositoryAction,
                 params: ParamMap,
                 send: () => MutationRequest,
-                finishDraft?: ReturnType<typeof drafts.begin>,
+                finishDraft?: ReturnType<typeof syncDraft>,
             ) => {
                 const hashKey = _hashParams(params, action)
                 if (lease && lease.hashKey !== hashKey) {
@@ -1091,227 +1091,114 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // Manual and debounced executions need not run in the editor's scope.
             const editor = getCurrentScope()
             type RequestOptions = Parameters<typeof repository.create>[2]
-            const destination = (target = unref(params) as ParamMap, requestOptions = unref(repositoryOptions)) => ({
-                params: { ...defaultParameters, ...target },
-                explicitKey: _checkKeyValue(target?.[keyPropertyName]),
-                requestOptions,
-            })
-            type Destination = ReturnType<typeof destination>
-            const writePayload = (value: SubmitPayload | undefined, target: Destination) => {
-                if (editor?.active !== false && isRef(payload) && isModelEcho(target, destination())) {
-                    drafts.inherit(payload, value)
+            // An unreadable key is a missing key.
+            const keyOf = (item: unknown) => {
+                try {
+                    const key = _getKeyValue(item)
+                    return _checkKeyValue(key) ? key : undefined
+                }
+                catch {
+                    return undefined
+                }
+            }
+            const hasKey = (data: unknown) => [data].flat().every(item => keyOf(item) !== undefined)
+            const sameRecord = (draft: SubmitPayload | undefined, other: unknown) => {
+                const keys = [other].flat().map(keyOf)
+                return toRaw(draft) === toRaw(other) || (draft != null && other != null
+                    && [draft].flat().length === keys.length && [draft].flat().every((item, i) => keyOf(item) === keys[i]))
+            }
+            const isShown = (draft: SubmitPayload | undefined) => toRaw(unref(payload)) === toRaw(draft)
+            const track = (draft: SubmitPayload | undefined, data: SubmitPayload) => {
+                if (!isRef(payload) || options.disablePayloadSync) {
+                    return undefined
+                }
+                const write = (value: unknown) => {
                     // SubmitProvider emits update:modelValue through the ref setter.
                     // eslint-disable-next-line ts/no-use-before-define
                     ignoreUpdates(() => {
-                        payload.value = value
+                        payload.value = value as SubmitPayload
                     })
                 }
-            }
-            // A getter's name is a request parameter, not a writable path.
-            const field = typeof keyProperty === 'function' || typeof keyProperty === 'object' ? undefined : keyProperty
-            const matchesDraft = (draft: SubmitPayload | undefined, data: SubmitPayload) => {
-                if (draft === undefined || toRaw(data) === toRaw(draft)) {
-                    return true
-                }
-                if (Array.isArray(data) || Array.isArray(draft)) {
-                    return isModelEcho(draft, data)
-                }
-                try {
-                    const key = _getKeyValue(data)
-                    const original = _getKeyValue(draft)
-                    if (_checkKeyValue(key) || _checkKeyValue(original)) {
-                        return key === original
+                // A getter's name is a request parameter, not a writable path.
+                const field = typeof keyProperty === 'function' || typeof keyProperty === 'object' ? undefined : keyProperty
+                return syncDraft(payload, draft, (rows) => {
+                    if (editor?.active !== false) {
+                        write(rows ? clone(Array.isArray(draft ?? data) ? rows : rows[0]) : { ...draft })
                     }
-                    return options.bindCreatePayload === true || isModelEcho(draft, data)
-                }
-                catch {
-                    // A valid explicit payload can outlive the form's key getter.
-                    return false
-                }
+                }, key => field !== undefined && !!draft && !Array.isArray(draft) && !hasKey(draft)
+                    // Queued edits and an editor reopened later still hold this object.
+                    && Reflect.set(toRaw(draft) as object, field, key))
             }
-            type WriteBack = 'full' | 'key' | 'none'
-            const trackSubmission = (data: SubmitPayload, target: Destination, mode: WriteBack) => {
-                if (!isRef(payload) || options.disablePayloadSync || mode === 'none') {
-                    return undefined
-                }
-                if (mode === 'full' && !matchesDraft(payload.value, data)) {
-                    return undefined
-                }
-                const draft = payload.value
-                const sync = (rows: TResponse[]) => {
-                    const value = Array.isArray(draft ?? data) ? rows : rows[0]
-                    writePayload(clone(value) as unknown as SubmitPayload, target)
-                }
-                const reconcile = (key: AnyKey) => {
-                    if (!draft || Array.isArray(draft) || field === undefined || _checkKeyValue(_getKeyValue(draft))) {
-                        return
-                    }
-                    writePayload({ ...draft, [field]: key }, target)
-                }
-                const baseline = mode === 'key' && data && typeof data === 'object' ? data : undefined
-                return drafts.begin(payload, target, sync, reconcile, baseline)
-            }
-            const withRecoveredKey = (data: SubmitPayload, target: Destination): SubmitPayload => {
-                if (!isRef(payload) || options.disablePayloadSync || field === undefined || Array.isArray(data) || unref(options.action) === 'create') {
-                    return data
-                }
-                const identity = drafts.identityFor(payload)
-                if (!identity || !isModelEcho(identity.target, target) || _checkKeyValue(_getKeyValue(data)) || !matchesDraft(payload.value, data)) {
-                    return data
-                }
-                return { ...data, [field]: identity.key }
-            }
-
-            // An ID supplied by the caller is not an inferred ID. In particular,
-            // a keyed PUT in flight at A must not suppress a keyed edit at B.
-            const inferredOrigin = (data: SubmitPayload | undefined, previous?: Destination) => {
-                if (data == null || Array.isArray(data) || unref(options.action)) {
-                    return undefined
-                }
-                const key = _getKeyValue(data)
-                const identity = isRef(payload) ? drafts.identityFor(payload, true) : undefined
-                if (!_checkKeyValue(key)) {
-                    return previous ?? (identity && matchesDraft(unref(payload), data) ? identity.target : undefined)
-                }
-                return key === identity?.key && toRaw(data) === toRaw(unref(payload)) ? identity?.target : undefined
-            }
-            type SaveResult = ReturnType<typeof executeReturn>
-            const pending = new WeakMap<object, { target: Destination, task: Promise<SaveResult> }>()
-            const run = async (
-                newData: SubmitPayload | undefined,
-                target: Destination,
-                mode: WriteBack,
+            const recordOf = (draft: SubmitPayload | undefined) => draft && typeof draft === 'object' ? toRaw(draft) : owner
+            const creates = new WeakMap<object, ReturnType<typeof mutate>>()
+            const send = async (
+                data: SubmitPayload | undefined,
+                target: ParamMap | undefined,
+                requestOptions: RequestOptions,
+                record?: { draft: SubmitPayload | undefined },
             ) => {
-                // The ID added to a request does not belong to the destination.
-                const newParams = { ...target.params }
-                if (
-                    newData == null || newData === ''
-                    || (Array.isArray(newData) && newData.length === 0)
-                ) {
+                if (data == null || data === '' || (Array.isArray(data) && data.length === 0)) {
                     return executeReturn()
                 }
-                const submitted = newData
-                newData = mode === 'full' ? withRecoveredKey(submitted, target) : submitted
-                // A store default is a fallback, not an explicit routing override.
-                if (!target.explicitKey && !Array.isArray(newData)) {
-                    const key = _getKeyValue(newData)
-                    if (_checkKeyValue(key)) {
-                        newParams[keyPropertyName] = key
-                    }
+                // Explicit key, then payload key, then store default. The caller's
+                // params stay untouched: the next execution would keep the key.
+                const newParams = clone({ ...defaultParameters, ...target })
+                if (!Array.isArray(data) && hasKey(data) && !_checkKeyValue(target?.[keyPropertyName])) {
+                    newParams[keyPropertyName] = keyOf(data)
                 }
-                const optionsAction = unref(options.action)
-                let action: StoreRepositoryAction | undefined = optionsAction ? StoreRepositoryAction[optionsAction] : undefined
-                if (!action) {
-                    if (!Array.isArray(newData)) {
-                        action = _checkKeyValue(_getKeyValue(newData))
-                            ? StoreRepositoryAction.update
-                            : StoreRepositoryAction.create
-                    }
-                    else {
-                        action = newData.every(item =>
-                            _checkKeyValue(_getKeyValue(item)),
-                        )
-                            ? StoreRepositoryAction.update
-                            : StoreRepositoryAction.create
-                    }
+                const action = StoreRepositoryAction[unref(options.action) ?? (hasKey(data) ? 'update' : 'create')]
+                // Saving a hidden draft must not abort a write to the visible one.
+                const save = !record || isShown(record.draft) ? mutate : _createMutation(owner)
+                const task = save(action, newParams, () => action === StoreRepositoryAction.update
+                    ? repository.update(data, newParams, requestOptions)
+                    : repository.create(data, newParams, requestOptions), record && track(record.draft, data))
+                if (record && action === StoreRepositoryAction.create) {
+                    creates.set(recordOf(record.draft), task)
                 }
-                const send = () => action === StoreRepositoryAction.update
-                    ? repository.update(newData, newParams, target.requestOptions)
-                    : repository.create(newData, newParams, target.requestOptions)
-                const finishDraft = trackSubmission(submitted, target, mode)
-                // An edit queued before switching records must not abort a newer
-                // manual write to the record now displayed in the editor.
-                const save = mode === 'full' ? mutate : _createMutation(owner)
-                const { aborted, query } = await save(action, newParams, send, finishDraft)
+                const { aborted, query } = await task
+                if (creates.get(recordOf(record?.draft)) === task) {
+                    creates.delete(recordOf(record?.draft))
+                }
                 return executeReturn(aborted, query)
             }
-            const recordFor = (data?: SubmitPayload) => data && typeof data === 'object' ? toRaw(data) : owner
-            const sendSave = (record: object, data: SubmitPayload | undefined, target: Destination, mode: WriteBack = 'full') => {
-                const task = run(data, target, mode)
-                pending.set(record, { target, task })
-                const done = () => {
-                    if (pending.get(record)?.task === task) {
-                        pending.delete(record)
-                    }
-                }
-                void task.then(done, done)
-                return task
-            }
-            const submitNow = async (data = unref(payload), paramsOverride?: ParamMap, requestOptions?: RequestOptions) => {
-                const target = clone(destination(paramsOverride, requestOptions))
-                const origin = inferredOrigin(data)
-                if (origin && !isModelEcho(origin, target)) {
-                    const { aborted, query } = await mutate(StoreRepositoryAction.update, target.params, () => {
-                        throw new Error('submit: the generated ID belongs to another destination')
-                    })
-                    return executeReturn(aborted, query)
-                }
-                return sendSave(recordFor(data), data, target)
+
+            const submitNow = (newData?: SubmitPayload, newParams?: ParamMap, newRepositoryOptions?: RequestOptions) => {
+                const draft = unref(payload)
+                const data = newData ?? draft
+                const target = newParams ?? unref(params) as ParamMap
+                const requestOptions = newRepositoryOptions ?? unref(repositoryOptions) as RequestOptions
+                // Only a different key marks a different record: a trimmed payload or
+                // one with a client-generated ID still saves the draft.
+                return draft == null || !hasKey(draft) || !hasKey(data) || sameRecord(draft, data)
+                    ? send(data, target, requestOptions, { draft })
+                    : send(data, target, requestOptions)
             }
 
-            const queuedInput = (data: SubmitPayload, target: Destination, result?: SaveResult, confirmed?: AnyKey) => {
-                if (unref(options.action) || Array.isArray(data) || _checkKeyValue(_getKeyValue(data)) || (!result && confirmed === undefined)) {
-                    return data
-                }
-                if (result && (!result.isSuccess || result.aborted)) {
-                    return undefined
-                }
-                const key = result?.data.length === 1 ? _getKeyValue(result.data[0]) : confirmed
-                if (field === undefined || key === undefined) {
-                    options.onAutosaveSkipped?.('missing-key', data, target.params)
-                    return undefined
-                }
-                return { ...data, [field]: key }
-            }
-            const queuedWriteBack = (record: object, input: SubmitPayload, live: SubmitPayload | undefined, target: Destination): WriteBack => {
-                if (!isModelEcho(target, destination())) {
-                    return 'none'
-                }
-                const keyless = input && typeof input === 'object' && !Array.isArray(input) && !_checkKeyValue(_getKeyValue(input))
-                if (keyless && (record !== recordFor(live) || _checkKeyValue(_getKeyValue(live)))) {
-                    return 'none'
-                }
-                if (isModelEcho(input, live)) {
-                    return 'full'
-                }
-                // An ignored in-place edit predates the request watcher. Adopt
-                // only the ID of this create, never the older response body.
-                return keyless && unref(options.action) !== 'update' ? 'key' : 'none'
-            }
-            let queuedFor: object | undefined
+            const waiting = new WeakMap<object, object>()
+            // An autosave belongs to the edited draft and its params, even if the
+            // editor switches records before the request can start.
             const prepareSave = () => {
-                const source = unref(payload)
-                const record = recordFor(source)
-                queuedFor = record
-                const data = clone(source)
-                const target = clone(destination())
-                const action = unref(options.action)
-                const previous = pending.get(record)
-                const identity = isRef(payload) ? drafts.identityFor(payload) : undefined
-                // An ID is local to the destination that assigned it, even when
-                // the form reuses the same object for two teams.
-                const origin = inferredOrigin(source, previous?.target)
-                return async (current: () => boolean) => {
-                    if (!current() || data == null || action !== unref(options.action)) {
-                        return
+                const draft = unref(payload)
+                const target = { ...unref(params) as ParamMap }
+                const requestOptions = unref(repositoryOptions) as RequestOptions
+                const create = creates.get(recordOf(draft))
+                return async () => {
+                    if (create) {
+                        // The edit waits for the new ID. It is sent with the draft's
+                        // current content, so the last one waiting is enough.
+                        const ticket = {}
+                        waiting.set(recordOf(draft), ticket)
+                        const { query } = await create
+                        const action = unref(options.action)
+                        // An unconfirmed create may have reached the server: do not repeat it.
+                        const repeats = !query?.isSuccess && (action === 'create' || (!action && !hasKey(draft)))
+                        if (repeats || waiting.get(recordOf(draft)) !== ticket) {
+                            return
+                        }
                     }
-                    if (origin && !isModelEcho(origin, target)) {
-                        queuedFor = undefined
-                        options.onAutosaveSkipped?.('target-mismatch', data, target.params)
-                        return
-                    }
-                    const result = previous && await previous.task
-                    if (!current() || action !== unref(options.action)) {
-                        return
-                    }
-                    queuedFor = undefined
-                    const input = queuedInput(data, target, result, identity?.key)
-                    if (input == null) {
-                        return
-                    }
+                    // A save can replace the visible object, but not the record.
                     const live = unref(payload)
-                    const mode = queuedWriteBack(record, input, live, target)
-                    await sendSave(mode === 'full' ? recordFor(live) : record, input, target, mode)
+                    await send(draft, target, requestOptions, { draft: hasKey(draft) && sameRecord(live, draft) ? live : draft })
                 }
             }
             const { stop, ignoreUpdates, execution, cancel } = initAutoExecuteSubmitHandlers(
@@ -1322,9 +1209,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 prepareSave,
             )
             const execute = (newData?: SubmitPayload, newParams?: ParamMap, newRepositoryOptions?: RequestOptions) => {
-                if (queuedFor === recordFor(newData ?? unref(payload))) {
-                    cancel()
-                    queuedFor = undefined
+                const draft = unref(payload)
+                // A partial update does not contain the queued edit: keep both.
+                if (!hasKey(draft) || toRaw(newData ?? draft) === toRaw(draft)) {
+                    cancel(draft)
                 }
                 return submitNow(newData, newParams, newRepositoryOptions)
             }
@@ -1380,7 +1268,6 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 if (echo !== -1) {
                     echoes.splice(echo, 1)
                     if (isModelEcho(model.value, value)) {
-                        drafts.inherit(local, value)
                         ignoreUpdates(() => {
                             model.value = value
                         })
@@ -1497,7 +1384,8 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 const { aborted, query } = await mutate(
                     StoreRepositoryAction.remove,
                     newParams,
-                    () => repository.remove(newParams, repositoryRemoveOptions),
+                    // An adapter that edits its input must not change the evicted rows.
+                    () => repository.remove(clone(newParams), repositoryRemoveOptions),
                 )
                 return executeReturn(aborted, query)
             }

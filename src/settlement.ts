@@ -108,71 +108,41 @@ function enumerableKeys(value: object) {
     return Reflect.ownKeys(value).filter(key => Object.prototype.propertyIsEnumerable.call(value, key))
 }
 
-function bytes(value: object) {
-    if (ArrayBuffer.isView(value)) {
-        return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    }
-    return value instanceof ArrayBuffer ? new Uint8Array(value) : undefined
-}
-
 function sameNativeValue(a: object, b: object) {
-    const left = bytes(a)
-    if (left) {
-        const right = bytes(b)
-        return left.length === right?.length && left.every((value, i) => value === right[i])
-    }
-    if (a instanceof RegExp && b instanceof RegExp) {
-        return a.source === b.source && a.flags === b.flags
+    if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) {
+        const right = new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
+        return a.byteLength === b.byteLength
+            && new Uint8Array(a.buffer, a.byteOffset, a.byteLength).every((value, i) => value === right[i])
     }
     if (a instanceof URL && b instanceof URL) {
         return a.href === b.href
     }
-    if (a instanceof URLSearchParams && b instanceof URLSearchParams) {
-        return a.toString() === b.toString()
-    }
-    if (typeof Headers !== 'undefined' && a instanceof Headers && b instanceof Headers) {
-        const keys = Array.from(a.keys())
-        return keys.length === Array.from(b.keys()).length && keys.every(key => a.get(key) === b.get(key))
-    }
     return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
 }
 
-type Comparison = { pairs: WeakMap<object, object>, matched: WeakSet<object> }
-
-function sameValue(previous: unknown, incoming: unknown, seen: Comparison): boolean {
+function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, object>): boolean {
     const a = toRaw(previous)
     const b = toRaw(incoming)
-    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
-        return Object.is(a, b)
-    }
-    // Two distinct nodes must not match the same node in the other graph.
-    if (seen.pairs.has(a) || seen.matched.has(b)) {
-        return seen.pairs.get(a) === b
-    }
-    seen.pairs.set(a, b)
-    seen.matched.add(b)
-    if (a === b) {
+    if (Object.is(a, b)) {
         return true
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+        return false
+    }
+    if (seen.has(a)) {
+        return seen.get(a) === b
     }
     const prototype = Object.getPrototypeOf(a)
     if (prototype !== Object.getPrototypeOf(b)) {
         return false
     }
-    // Adapters can use iteration order when building a destination. Register
-    // the collection before descending so self-references also compare safely.
-    if (a instanceof Map && b instanceof Map) {
-        return a.size === b.size && sameValue([...a], [...b], seen)
+    seen.set(a, b)
+    if ((a instanceof Map && b instanceof Map) || (a instanceof Set && b instanceof Set)) {
+        return sameValue([...a], [...b], seen)
     }
-    if (a instanceof Set && b instanceof Set) {
-        return a.size === b.size && sameValue([...a], [...b], seen)
+    if (prototype !== Object.prototype && prototype !== null && !Array.isArray(a)) {
+        return sameNativeValue(a, b)
     }
-    if (prototype === Object.prototype || prototype === null || Array.isArray(a)) {
-        return sameFields(a, b, seen)
-    }
-    return sameNativeValue(a, b)
-}
-
-function sameFields(a: object, b: object, seen: Comparison) {
     if (Array.isArray(a) && (!Array.isArray(b) || a.length !== b.length)) {
         return false
     }
@@ -182,42 +152,21 @@ function sameFields(a: object, b: object, seen: Comparison) {
     )
 }
 
-// A comparison is optional. If the draft cannot be inspected, do not
-// associate the submitted data with it or suppress a parent edit as an echo.
+// A parent may copy an emitted v-model value before passing it back. If the
+// value cannot be inspected, treat it as a parent edit rather than an echo.
+// An unrecognized echo saves again and loops, so native values must compare too.
 export function isModelEcho(previous: unknown, incoming: unknown): boolean {
     try {
-        return sameValue(previous, incoming, { pairs: new WeakMap(), matched: new WeakSet() })
+        return sameValue(previous, incoming, new WeakMap())
     }
     catch {
         return false
     }
 }
 
-type DraftRecord = {
-    latest: number
-    pending: number
-    stop?: () => void
-    identity?: { order: number, key: AnyKey, target: unknown }
-}
-
-// Resetting a form may leave defaults (for example quantity: 1) untouched.
-// A new object remains the unambiguous signal for switching to another record.
-function trackClear(source: object, baseline = source) {
-    const fields = Object.entries(baseline)
-    return () => {
-        let cleared = false
-        for (const [name, initial] of fields) {
-            const current = Reflect.get(source, name)
-            if (Object.is(current, initial)) {
-                continue
-            }
-            if (current != null && current !== '' && !(Array.isArray(current) && !current.length)) {
-                return false
-            }
-            cleared = true
-        }
-        return cleared
-    }
+// A form emptied in place starts a new record. Emptying one field is an edit.
+function isBlank(draft: object) {
+    return Object.values(draft).every(value => value == null || value === '' || (Array.isArray(value) && !value.length))
 }
 
 // Vue can register effects before a throwing accessor interrupts traversal.
@@ -234,87 +183,36 @@ export function observeDraft(register: () => void, detached = false) {
     }
 }
 
-function trackDraft(draft: Ref, queued?: object) {
-    const target = draft.value
-    const source = target && typeof target === 'object' ? toRaw(target) : draft
-    let cleared: (() => boolean) | undefined
-    let edited = queued !== undefined
-    // An editor can pause while another component continues editing the ref.
-    const stop = observeDraft(() => {
-        cleared = source === draft || Array.isArray(source) ? undefined : trackClear(source, queued)
-        watch(draft, () => {
-            edited = true
-        }, { deep: true, flush: 'sync', once: true })
-    }, true)
-    const unchanged = () => !edited && draft.value === target
-    return stop && { source, cleared, stop, unchanged }
-}
-
-function rememberKey(record: DraftRecord, order: number, target: unknown, key?: AnyKey) {
-    if (key !== undefined && order > (record.identity?.order ?? 0)) {
-        record.identity = { order, key, target }
-    }
-}
-
-function restoreKey(record: DraftRecord, target: unknown, cleared: (() => boolean) | undefined, reconcile: (key: AnyKey) => void) {
-    const identity = record.identity
-    if (!identity || !isModelEcho(identity.target, target)) {
-        return
-    }
-    if (cleared?.()) {
-        record.identity = undefined
-        return
-    }
-    reconcile(identity.key)
-}
-
-// Both the ref and the object matter: a form can switch records, and two
-// editors can share a source object without sharing their write-back policy.
-export function createDraftOrder<T>() {
-    const drafts = new WeakMap<Ref, WeakMap<object, DraftRecord>>()
-    const identityFor = (draft: Ref, includePending = false) => {
-        const record = drafts.get(draft)?.get(toRaw(draft.value))
-        return includePending || !record?.pending ? record?.identity : undefined
-    }
-    // Preserve the origin of a generated ID across a write-back or equivalent
-    // parent echo. Replacing the draft with a different record starts fresh.
-    const inherit = (draft: Ref, replacement: unknown) => {
-        const records = drafts.get(draft)
-        const identity = records?.get(toRaw(draft.value))?.identity
-        if (records && identity && replacement && typeof replacement === 'object' && !records.has(toRaw(replacement))) {
-            records.set(toRaw(replacement), { latest: identity.order, pending: 0, identity })
-        }
-    }
-    const begin = (draft: Ref, target: unknown, sync: (data: T[]) => void, reconcile: (key: AnyKey) => void, queued?: object) => {
-        const tracking = trackDraft(draft, queued)
-        if (!tracking) {
+// Settles a save on the draft it was made from. An untouched draft takes the
+// whole response. A draft edited or switched meanwhile only takes its new ID.
+export function createDraftSync<T>() {
+    const latest = new WeakMap<object, object>()
+    return (payload: Ref, draft: unknown, write: (rows?: T[]) => void, adopt: (key: AnyKey) => boolean) => {
+        const source = draft && typeof draft === 'object' ? toRaw(draft) : payload
+        const isShown = () => toRaw(payload.value) === toRaw(draft)
+        const token = {}
+        let edited = !isShown()
+        // An editor can pause while another component continues editing the ref.
+        const stop = observeDraft(() => {
+            watch(payload, () => {
+                edited = true
+            }, { deep: true, flush: 'sync', once: true })
+        }, true)
+        if (!stop) {
             return undefined
         }
-        const { source, cleared, stop, unchanged } = tracking
-        const records = drafts.get(draft) ?? new WeakMap<object, DraftRecord>()
-        drafts.set(draft, records)
-        const record: DraftRecord = records.get(source) ?? { latest: 0, pending: 0 }
-        records.set(source, record)
-        const order = ++record.latest
-        record.pending++
-        record.stop?.()
-        record.stop = stop
-        return (data?: T[], createdKey?: AnyKey) => {
-            record.pending--
-            const latest = order === record.latest
-            if (latest) {
-                stop()
-                record.stop = undefined
-            }
-            rememberKey(record, order, target, createdKey)
+        latest.set(source, token)
+        return (rows?: T[], createdKey?: AnyKey) => {
+            stop()
             try {
-                if (latest && data && unchanged()) {
-                    sync(data)
-                    return
+                const adopted = createdKey !== undefined && !isBlank(source) && adopt(createdKey)
+                // Overlapping updates end with the last one sent. Overlapping creates
+                // are different records: the form takes the first one confirmed.
+                if (rows && !edited && isShown() && (createdKey !== undefined || latest.get(source) === token)) {
+                    write(rows)
                 }
-                const settled = !record.pending || (latest && data)
-                if (settled && toRaw(draft.value) === source) {
-                    restoreKey(record, target, cleared, reconcile)
+                else if (adopted && isShown()) {
+                    write()
                 }
             }
             catch {
@@ -323,5 +221,4 @@ export function createDraftOrder<T>() {
             }
         }
     }
-    return { begin, identityFor, inherit }
 }

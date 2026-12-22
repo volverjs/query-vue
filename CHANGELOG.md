@@ -7,25 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-### Added
-
-- `submit()` accepts `bindCreatePayload: true` to associate a transformed, keyless `execute()` payload with the bound draft.
-- `onAutosaveSkipped(reason, data, params)` reports an unsent edit when the destination differs or the confirmed key cannot be applied safely.
-
 ### Fixed
 
 - `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
-- A queued create can recover its ID after an ignored in-place edit without replacing unsent fields or issuing another POST on the next save.
-- Copied binary views, buffers, regular expressions, maps and sets no longer cause false destination mismatches when recovering a generated ID.
 - A slow or interrupted read no longer brings back stale or deleted rows after cleanup. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
 - Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
 - Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
-- A queued autosave retains the eligible edit and its destination across `ignoreUpdates()`. An inferred ID cannot carry over to another destination. An unconfirmed create is not retried automatically.
-- Stopping an action while it prepares an autosave now cancels that save. Comparing draft copies handles symbol fields, sparse arrays and unreadable optional getters. Writable fields on sealed clones are copied without changing their descriptors.
+- An autosave stays with the edited draft and its params when `ignoreUpdates()` shows another record. It waits for a pending create of the same draft instead of sending a second POST, and does not repeat an unconfirmed create.
+- Writable fields on sealed clones are copied without changing their descriptors.
 - `SubmitProvider` observes parent edits before the parent adopts an emitted model. Disposing the scope that created `submit()` stops form write-back, including for manual executions.
 - Primitive drafts with custom keys and drafts with unreadable optional fields no longer fail during tracking. An unreadable rejection reason no longer leaves shared readers loading.
 - A synchronous cache edit no longer changes the server response returned to a read's callers, including readers joining during publication.
-- A pending DELETE keeps its original selection when a reactive array changes. A successful save no longer inherits metadata from a previous write.
+- A pending DELETE keeps its original selection when a reactive array changes or the repository edits its parameters. A successful save no longer inherits metadata from a previous write.
 - A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
 - `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
 - Stopping a `read()` or `submit()` watcher now prevents queued automatic requests from starting. Requests already in flight are unaffected.

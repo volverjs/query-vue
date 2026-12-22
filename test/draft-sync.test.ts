@@ -56,7 +56,6 @@ describe('draft ownership', () => {
         await nextTick()
         await nextTick()
         expect(wrapper.emitted('update:modelValue')).toEqual([[{ id: '17', value: 'unsent' }]])
-        expect(draft.value.id).toBe('')
         wrapper.unmount()
     })
 
@@ -84,6 +83,25 @@ describe('draft ownership', () => {
         await nextTick()
         await nextTick()
         expect(respond).toHaveLength(2)
+        wrapper.unmount()
+    })
+
+    it.each([new Set([1]), new Map([['a', 1]]), new Date(1), new URL('https://a.test'), new Uint8Array([1])])('does not loop on the provider echo of a native value: %s', async (extra) => {
+        const { repository, respond } = manualRepository<object>()
+        const store = defineStoreRepository<object>(repository, `native-echo-${extra.constructor.name}`, { keyProperty: 'id' as never })()
+        const draft = ref<object>({ ...saved, extra })
+        const wrapper = mount({
+            render: () => h(store.SubmitProvider, {
+                'modelValue': draft.value,
+                'onUpdate:modelValue': (value: object) => {
+                    draft.value = value
+                },
+                'options': { immediate: true, autoExecute: true },
+            }),
+        })
+        respond[0]({ ok: true, data: [{ ...saved, extra }] })
+        await flushPromises()
+        expect(respond).toHaveLength(1)
         wrapper.unmount()
     })
 
@@ -131,7 +149,8 @@ describe('draft ownership', () => {
         const normalized = { ...saved, value: 'server' }
         respond[0]({ ok: true, data: [normalized] })
         expect((await save).isSuccess).toBe(true)
-        expect(draft.value).toEqual(stopped === 'creator' ? create : normalized)
+        // The record keeps its identity, the form keeps its content.
+        expect(draft.value).toEqual(stopped === 'creator' ? { ...create, id: '17' } : normalized)
         creator.stop()
         caller.stop()
     })

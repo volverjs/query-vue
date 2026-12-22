@@ -16,6 +16,7 @@ import {
     computed,
     isRef,
     ref,
+    toRaw,
     unref,
     watch,
     watchEffect,
@@ -270,8 +271,8 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         item?: TRequest | TRequest[],
         params?: ParamMap,
     ) => Promise<TResult>,
-    options: StoreRepositorySubmitOptions<TRequest> = {},
-    prepare?: () => (current: () => boolean) => void,
+    options: StoreRepositorySubmitOptions<TRequest>,
+    prepare: () => () => void,
 ) {
     const {
         immediate = true,
@@ -295,36 +296,32 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
             ignoring = previous
         }
     }
-    let generation = 0
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const cancel = () => {
-        generation++
-        clearTimeout(timer)
+    let queued: { draft: unknown } | undefined
+    const cancel = (draft: unknown) => {
+        if (toRaw(queued?.draft) === toRaw(draft)) {
+            queued = undefined
+        }
     }
     const queue = (delay: number) => {
         if (ignoring) {
             return
         }
-        cancel()
-        const ticket = generation
-        const current = () => generation === ticket
-        // A non-ignored gate change cancels the ticket above. An ignored
-        // replacement must not lend its eligibility to the queued edit.
+        // As in any debounce the last change wins, even if it closes the gate.
+        queued = undefined
         if (!eligible.value) {
             return
         }
-        const save = prepare?.() ?? resubmit.bind(null, unref(payload), unref(params) as ParamMap)
-        // A custom clone can stop the action or schedule a newer edit.
-        if (!current()) {
-            return
-        }
+        const ticket = { draft: unref(payload) }
+        const save = prepare()
+        queued = ticket
         const run = () => {
-            if (current()) {
-                save(current)
+            if (queued === ticket) {
+                queued = undefined
+                save()
             }
         }
         if (delay > 0) {
-            timer = setTimeout(run, delay)
+            setTimeout(run, delay)
         }
         else {
             queueMicrotask(run)
@@ -341,10 +338,12 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         stops.push(watch(useDocumentVisibility(), state => state === 'visible' && queue(0)))
     }
     const stop = () => {
-        cancel()
+        queued = undefined
         stops.forEach(dispose => dispose())
     }
-    tryOnScopeDispose(cancel)
+    tryOnScopeDispose(() => {
+        queued = undefined
+    })
     // A watcher of the initial submission can dispose this scope before resubmit returns.
     const execution = immediate && eligible.value
         ? resubmit(unref(payload), unref(params) as ParamMap)

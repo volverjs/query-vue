@@ -205,7 +205,7 @@ describe('mutation settlement', () => {
         await retry
     })
 
-    it('uses the last confirmed ID when three creates finish out of order', async () => {
+    it('uses the first confirmed ID when three manual creates finish out of order', async () => {
         const { repository, respond, fail } = manualRepository<Entity>()
         const store = defineStoreRepository<Entity>(repository, 'three-creates')()
         const draft = ref({ id: '', value: 'initial' })
@@ -219,7 +219,20 @@ describe('mutation settlement', () => {
         await first
         respond[1]({ ok: true, data: [{ id: '2' }] })
         await second
-        expect(draft.value).toEqual({ id: '2', value: 'edited' })
+        expect(draft.value).toEqual({ id: '1', value: 'edited' })
+    })
+
+    it.each(['01', '10'])('fills the form with the first create confirmed after a double click: %s', async (order) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `double-click-${order}`)()
+        const draft = ref({ id: '', value: 'draft' })
+        const action = store.submit(draft, {}, { immediate: false })
+        const saves = [action.execute(), action.execute()]
+        for (const index of [...order].map(Number)) {
+            respond[index]({ ok: true, data: [{ id: `${index}`, value: `server ${index}` }] })
+            await saves[index]
+        }
+        expect(draft.value).toEqual({ id: order[0], value: `server ${order[0]}` })
     })
 
     it('returns a saved row without replacing a later reload of that item', async () => {
