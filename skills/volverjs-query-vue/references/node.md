@@ -4,7 +4,8 @@ A complete server render in Node, with router guards, one API client per request
 and failures. Read `ssr.md` first: it explains what the state contains and the hydration rules.
 Requires query-vue 2.2.0. The package is an ES module: `import` it. `require()` works too, on a Node
 version that can `require()` an ES module (20.19, or 22.12 and later). The examples use
-`@volverjs/data` 3.x: with 2.x, write `prefixUrl` instead of `prefix` in every `HttpClient`.
+`@volverjs/data` 3.x, which needs Node.js 22 or later: with 2.x, write `prefixUrl` instead of
+`prefix` in every `HttpClient`.
 
 ## Files
 
