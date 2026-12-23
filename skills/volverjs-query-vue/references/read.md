@@ -79,7 +79,11 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
 - Calling `execute()` starts a manual read, which may use the cache, join a pending request
   or fetch again. Since 2.3.0 it never joins a request sent before the last `submit()` or
   `remove()` of the store ended: `await submit(...)` then `await execute(true)` returns the new row.
-  For a write made elsewhere, set both `persistence: 0` and `repositoryOptions: { key: false }`.
+  For a write made elsewhere, or from inside the `read()` of a custom repository, set both
+  `persistence: 0` and `repositoryOptions: { key: false }`.
+- If a query leaves params that are still loading and, in the same tick, another one reaches
+  them after `reset()`, `resetWhen` or `cleanUp()`, the second can stay `idle` without rows.
+  Move it in a later task, for example with `setTimeout()`: `nextTick()` is not enough.
 - Since 2.2.0, if separate requests for the same params overlap, only the latest
   updates that query. Each caller gets independent copies of plain data, including nested
   records, parameters and metadata. Treat custom classes without `clone()` as read-only.

@@ -148,14 +148,18 @@ These rules apply since 2.2.0.
   true: it can send a second create if the first one fails within the delay. Do not repeat an
   unconfirmed create automatically. A later edit is saved normally. Updates never wait.
 - `execute()` never waits either. Disable the save button while `isLoading`: a click during
-  a pending create sends a second one, and the form takes the first one confirmed.
+  a pending create sends a second one, and the form takes the first one confirmed. It replaces
+  the queued autosave of the same draft: if it fails, the edit stays in the form until the next
+  edit or save.
 - The new ID is always set on the object you passed. If you edited it during the create,
   your edits stay and fields computed by the server are not copied into it.
 
 Limits to design around:
 
 - **One draft per destination.** A generated ID stays on the draft. If you save the same
-  draft with other params (for example another team), the update uses that ID there.
+  draft with other params (for example another team), the update uses that ID there. An edit
+  that waits for a create sends the content of that moment with its own params: text typed
+  after switching to another team can reach the previous team too.
 - **Edit the draft in place while a create is pending.** A replacement such as
   `draft.value = { ...draft.value }` is a new record and creates a second one.
 - **Do not let another form save a record whose create is pending.** If the user edits a new
@@ -165,7 +169,7 @@ Limits to design around:
   check on the server prevents it.
 - **Assign a new object to start a new record.** A form reset in place during a create is
   recognized only if every field is empty. For the same reason, emptying every field during
-  a create does not keep its ID.
+  a create does not keep its ID. Fields with a symbol key do not count.
 - **Arrays, `keyProperty` getters and `disablePayloadSync`** cannot receive IDs for a draft
   edited during a create, so its next save, automatic or not, creates again. Avoid
   `autoExecute` there, or merge the IDs from the awaited result.
