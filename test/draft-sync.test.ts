@@ -1,5 +1,6 @@
+import type { Repository } from '@volverjs/data'
 import { flushPromises, mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { effectScope, h, nextTick, readonly, ref, toRaw } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { manualRepository, setupStoreTest } from './utils'
@@ -86,9 +87,9 @@ describe('draft ownership', () => {
         wrapper.unmount()
     })
 
-    it.each([new Set([1]), new Map([['a', 1]]), new Date(1), new URL('https://a.test'), new Uint8Array([1])])('does not loop on the provider echo of a native value: %s', async (extra) => {
+    it.each([new Set([1]), new Map([['a', 1]]), new Date(1), new Date(Number.NaN), new URL('https://a.test'), new Uint8Array([1]), new URLSearchParams('a=1'), new Headers({ a: '1' }), new Blob(['a'])])('does not loop on the provider echo of a native value: %s', async (extra) => {
         const { repository, respond } = manualRepository<object>()
-        const store = defineStoreRepository<object>(repository, `native-echo-${extra.constructor.name}`, { keyProperty: 'id' as never })()
+        const store = defineStoreRepository<object>(repository, `native-echo-${extra}`, { keyProperty: 'id' as never })()
         const draft = ref<object>({ ...saved, extra })
         const wrapper = mount({
             render: () => h(store.SubmitProvider, {
@@ -326,5 +327,149 @@ describe('draft ownership', () => {
         expect(draft.value).toEqual(row)
         expect(draft.value.created).not.toBe(row.created)
         expect(result.item?.created).not.toBe(row.created)
+    })
+
+    describe('rows that are class instances', () => {
+        class Address {
+            constructor(public city: string) {}
+        }
+        class User {
+            address = new Address('Rome')
+            total = 1n
+            self = this
+            constructor(public id: string) {}
+
+            get label() {
+                return `${this.id} ${this.address.city}`
+            }
+
+            toJSON() {
+                return { user_id: this.id }
+            }
+        }
+        class Cloneable {
+            tags = ['server']
+            constructor(public id: string) {}
+
+            get label() {
+                return `${this.id} ${this.tags}`
+            }
+
+            clone() {
+                return Object.assign(new Cloneable(this.id), this)
+            }
+        }
+        class Order {
+            address = new Address('Rome')
+            lines = [new Address('Turin')]
+            notes = [{ text: 'server' }]
+            constructor(public id: string) {}
+
+            clone() {
+                return Object.assign(new Order(this.id), { notes: [...this.notes] })
+            }
+        }
+        class Bound extends Address {
+            constructor(public id: string) {
+                super('Rome')
+            }
+
+            move = (city: string) => {
+                this.city = city
+            }
+        }
+        class PrivateKey {
+            #id = '17'
+            value = 'A'
+            get id() {
+                return this.#id
+            }
+        }
+
+        async function save(name: string, row: object, isArray = false) {
+            const { repository, respond } = manualRepository<any>()
+            const store = defineStoreRepository<any>(repository, name, { cleanUpEvery: false })()
+            const draft = ref<any>(isArray ? [{ id: '' }] : { id: '' })
+            const first = store.submit(draft)
+            respond[0]({ ok: true, data: [row] })
+            return { store, draft, item: (await first).item }
+        }
+
+        it.each([false, true])('does not share them between the form and the cache (array: %s)', async (isArray) => {
+            const { store, draft, item } = await save(`class-${isArray}`, new User('17'), isArray)
+            const form = [draft.value].flat()[0]
+            expect(item).toBeInstanceOf(User)
+            expect(form).toEqual(new User('17'))
+            expect(toRaw(form.self)).toBe(toRaw(form))
+            form.address.city = 'Milan'
+            expect(form.label).toBe('17 Milan')
+            expect(store.getItemByKey('17').value.label).toBe('17 Rome')
+        })
+
+        it('keeps the references to the array that contains them', async () => {
+            const rows: object[] = [new User('17')]
+            Object.assign(rows[0], { siblings: rows })
+            const { repository, respond } = manualRepository<any>()
+            const store = defineStoreRepository<any>(repository, 'class-siblings', { cleanUpEvery: false })()
+            const draft = ref<any>([{ id: '' }])
+            const first = store.submit(draft)
+            respond[0]({ ok: true, data: rows })
+            await first
+            expect(toRaw(draft.value[0].siblings)).toBe(toRaw(draft.value))
+        })
+
+        it('keeps the copy made by their clone()', async () => {
+            const { store, draft } = await save('class-clone', new Cloneable('17'))
+            draft.value.tags[0] = 'local'
+            expect(draft.value.label).toBe('17 local')
+            expect(store.getItemByKey('17').value.label).toBe('17 server')
+        })
+
+        it('does not share the instances nested in a row with clone()', async () => {
+            const { store, draft } = await save('class-nested', new Order('17'))
+            draft.value.address.city = 'Milan'
+            draft.value.lines[0].city = 'Milan'
+            draft.value.notes[0].text = 'local'
+            expect(store.getItemByKey('17').value).toEqual(new Order('17'))
+        })
+
+        it('does not loop when a provider receives them back', async () => {
+            // The third request never settles, so that a loop fails the test instead of blocking it.
+            const response = Promise.resolve({ ok: true, data: [new Cloneable('17')] })
+            const request = vi.fn(() => ({ responsePromise: request.mock.calls.length > 2 ? new Promise<never>(() => {}) : response }))
+            const repository = { create: request, update: request } as unknown as Repository<any>
+            const store = defineStoreRepository<any>(repository, 'class-echo', { cleanUpEvery: false })()
+            const draft = ref<any>({ id: '' })
+            const wrapper = mount({
+                render: () => h(store.SubmitProvider, {
+                    'modelValue': draft.value,
+                    'onUpdate:modelValue': (value: unknown) => {
+                        draft.value = value
+                    },
+                    'options': { immediate: false, autoExecute: true },
+                }),
+            })
+            for (const [i, id] of ['a', 'b'].entries()) {
+                draft.value.tags = [id]
+                for (let turn = 0; turn < 5; turn++) {
+                    await flushPromises()
+                }
+                expect(request).toHaveBeenCalledTimes(i + 1)
+            }
+            draft.value = new Cloneable('17')
+            await nextTick()
+            expect(request).toHaveBeenCalledTimes(3)
+            wrapper.unmount()
+        })
+
+        it.each([
+            ['a private key', () => new PrivateKey()],
+            ['a function bound to it', () => new Bound('17')],
+            ['no way to change', () => Object.freeze(new User('17'))],
+            ['a hidden symbol', () => Object.defineProperty(new User('17'), Symbol('state'), { value: 1 })],
+        ])('keeps the instance itself with %s', async (name, row) => {
+            const { draft, item } = await save(`class-${name}`, row())
+            expect(toRaw(draft.value)).toBe(toRaw(item))
+        })
     })
 })

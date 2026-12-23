@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2026-12-23
+
+### Fixed
+
+- After a save, a form no longer shares with the cache a class instance without a `clone()` method, for example with the `class` option of `RepositoryHttp`. In 2.2.0 the text typed in the form showed in the lists before the save, and stayed there if the save failed. The form now receives a copy with the same class, at any depth, when the whole state of the instance is in ordinary fields. The [README](https://github.com/volverjs/query-vue#await) lists the exceptions, among them classes with `#private` fields.
+- With `autoExecute`, `SubmitProvider` no longer repeats a save without end when the row has a `clone()` method or contains an invalid date or values such as `Headers`, `URLSearchParams`, `Blob` or the dates of a library, if the parent passes the emitted model back, as `v-model` does.
+
 ## [2.2.0] - 2026-12-22
 
 This release adds server-side rendering and changes how overlapping reads, writes and form edits settle. The peer dependencies are the same as in 2.1.3. Check the points under Changed when upgrading.
@@ -257,6 +264,7 @@ This release adds server-side rendering and changes how overlapping reads, write
 - `read` and `submit` actions;
 - `getQueryByName` and `getItemByKey` getters.
 
+[2.2.1]: https://github.com/volverjs/query-vue/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/volverjs/query-vue/compare/v2.1.3...v2.2.0
 [2.1.3]: https://github.com/volverjs/query-vue/compare/v2.1.2...v2.1.3
 [2.0.6]: https://github.com/volverjs/query-vue/compare/v2.0.5...v2.0.6
