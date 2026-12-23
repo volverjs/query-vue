@@ -1,3 +1,4 @@
+import type { Repository } from '@volverjs/data'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, ref, watch } from 'vue'
@@ -1427,11 +1428,11 @@ describe('read advanced', () => {
         expect(getItemByKey('1').value?.value).toBe('fresh')
     })
 
-    it('a joining read leaves a newer request on its hash abortable', async () => {
+    it('a newer request on a shared hash still runs for the other queries when its own moves on', async () => {
         const { repository, respond } = manualRepository<Entity>()
         const useStore = defineStoreRepository<Entity>(
             repository,
-            'read-join-keeps-newer-request',
+            'read-shared-newer-request',
         )
         const { read } = useStore()
         const first = read({ id: '1' })
@@ -1442,11 +1443,52 @@ describe('read advanced', () => {
         // the first request ends as aborted, as a network failure can
         respond[0]({ ok: false, aborted: true })
         await flushPromises()
-        // the newer request is aborted when its query moves on
         third.execute({ id: '3' })
         await flushPromises()
-        expect(first.isLoading.value).toBe(false)
-        expect(second.isLoading.value).toBe(false)
+        expect(first.isLoading.value).toBe(true)
+        respond[1]({ ok: true, data: [{ id: '1' }] })
+        expect((await third).aborted).toBe(true)
+        expect(first.item.value?.id).toBe('1')
+        expect(second.item.value?.id).toBe('1')
+    })
+
+    it('aborts the requests that no query shows any more', async () => {
+        const aborted: string[] = []
+        const send = vi.fn(({ id }: { id?: string } = {}) => {
+            const name = `${id}${send.mock.calls.length}`
+            return { responsePromise: new Promise(() => {}), abort: () => aborted.push(name) }
+        })
+        const remove = () => ({ responsePromise: Promise.resolve({ ok: true }) })
+        const repository = { read: send, remove } as unknown as Repository<Entity>
+        const store = defineStoreRepository<Entity>(repository, 'read-abort-hidden', { defaultPersistence: 0 })()
+        // Two components follow the same params: the second request replaces the first.
+        const queries = [store.read({ id: 'a' }), store.read({ id: 'a' })]
+        queries.forEach(query => void query.execute({ id: 'b' }))
+        expect(aborted).toEqual(['a1', 'a2'])
+        // The last request is the one both show, until a reload replaces it.
+        await store.remove({ id: 'x' })
+        void queries[1].execute({ id: 'b' })
+        expect(aborted).toEqual(['a1', 'a2', 'b4'])
+        // An unmounted component no longer shows its params.
+        store.read({ id: 'c' }).cleanup()
+        const mounted = store.read({ id: 'c' })
+        void mounted.execute({ id: 'd' })
+        expect(aborted).toEqual(['a1', 'a2', 'b4', 'c7'])
+    })
+
+    it('two queries that reach the params of an aborted request get their rows', async () => {
+        fetchMock.mockResponse(async (request: Request) => {
+            await new Promise(resolve => setTimeout(resolve, 5))
+            return JSON.stringify([{ id: new URL(request.url).searchParams.get('team')! }])
+        })
+        const { read } = defineStoreRepository<Entity>(repositoryHttp, 'read-aborted-twice', { defaultPersistence: 0 })()
+        const first = read({ team: 'b' })
+        const others = [read({ team: 'a' }), read({ team: 'a' })]
+        first.execute({ team: 'a' })
+        // The aborted request has not settled yet.
+        await Promise.all(others.map(query => query.execute({ team: 'b' })))
+        expect(others.map(query => query.item.value?.id)).toEqual(['b', 'b'])
+        expect((await first.execute()).item?.id).toBe('a')
     })
 
     it('thenable assimilation runs one request and leaves no thenable in the store', async () => {
@@ -1516,5 +1558,44 @@ describe('read advanced', () => {
         expect(typeof (provider.vm as any).execute).toBe('function')
         expect((provider.vm as any).then).toBeUndefined()
         expect(fetchMock.mock.calls).toHaveLength(1)
+    })
+
+    it.each([
+        ['the default persistence', {}, {}],
+        ['no persistence', { defaultPersistence: 0 }, {}],
+        ['a key of its own', {}, { repositoryOptions: { key: 'own' } }],
+    ])('does not join a request sent before a write, with %s', async (name, storeOptions, readOptions) => {
+        const rows = [{ id: '1' }, { id: '2' }]
+        const lists: (() => void)[] = []
+        fetchMock.mockResponse((request: Request) => {
+            if (request.method === 'DELETE') {
+                rows.pop()
+                // The server can apply a write and still answer with an error.
+                return { status: 500 }
+            }
+            const body = JSON.stringify(rows)
+            return new Promise<string>(resolve => lists.push(() => resolve(body)))
+        })
+        const store = defineStoreRepository<Entity>(repositoryHttp, `read-after-write-${name}`, storeOptions)()
+        const options = { keepAlive: true, ...readOptions }
+        const list = store.read({}, options)
+        const other = store.read({}, options)
+        await vi.waitFor(() => expect(lists).toHaveLength(1))
+        const deletion = store.remove({ id: '2' }, { repositoryOptions: { retry: 0 } })
+        let reload: ReturnType<typeof list.execute> | undefined
+        watch(deletion.isError, () => {
+            reload = list.execute(true)
+        }, { flush: 'sync' })
+        await deletion
+        const joined = store.read({}, options)
+        await vi.waitFor(() => expect(lists).toHaveLength(2))
+        lists[1]()
+        expect((await reload)?.data).toEqual([{ id: '1' }])
+        expect((await joined).data).toEqual([{ id: '1' }])
+        lists[0]()
+        expect((await other).data).toHaveLength(2)
+        expect(list.data.value).toEqual([{ id: '1' }])
+        expect(other.data.value).toEqual([{ id: '1' }])
+        expect(lists).toHaveLength(2)
     })
 })

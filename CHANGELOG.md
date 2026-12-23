@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-23
+
+### Changed
+
+- The `key` a repository receives for a read has a new prefix after each save or deletion, even a failed one, and when a read replaces an aborted request that has not ended yet. `RepositoryHttp` needs no change. A custom repository that joins requests must use `key`, not the parameters, and one that stores responses by `key` does not find the earlier ones after a write.
+
+### Fixed
+
+- A list reloaded after a save or a deletion, while its previous request was still in flight, sent no request and could miss the new row or show the old ones. A new read no longer joins a request sent before the last write of the store ended. If the same query, without `group`, was waiting on the older request, that call ends with `aborted: true`.
+- With `persistence: 0`, when two components read the same parameters and one of them moves to others while loading, the other one receives its rows. In 2.2.0 and 2.2.1 it could stay empty.
+
 ## [2.2.1] - 2026-12-23
 
 ### Fixed
@@ -264,6 +275,7 @@ This release adds server-side rendering and changes how overlapping reads, write
 - `read` and `submit` actions;
 - `getQueryByName` and `getItemByKey` getters.
 
+[2.3.0]: https://github.com/volverjs/query-vue/compare/v2.2.1...v2.3.0
 [2.2.1]: https://github.com/volverjs/query-vue/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/volverjs/query-vue/compare/v2.1.3...v2.2.0
 [2.1.3]: https://github.com/volverjs/query-vue/compare/v2.1.2...v2.1.3
