@@ -80,10 +80,12 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   or fetch again. Since 2.3.0 it never joins a request sent before the last `submit()` or
   `remove()` of the store ended: `await submit(...)` then `await execute(true)` returns the new row.
   For a write made elsewhere, or from inside the `read()` of a custom repository, set both
-  `persistence: 0` and `repositoryOptions: { key: false }`.
+  `persistence: 0` and `repositoryOptions: { key: false }`. This works in the browser: during a
+  server render `persistence` does not apply.
 - If a query leaves params that are still loading and, in the same tick, another one reaches
   them after `reset()`, `resetWhen` or `cleanUp()`, the second can stay `idle` without rows.
-  Move it in a later task, for example with `setTimeout()`: `nextTick()` is not enough.
+  Move it once the aborted request has ended: with `RepositoryHttp` a later task is enough,
+  for example with `setTimeout()`, but `nextTick()` is not.
 - Since 2.2.0, if separate requests for the same params overlap, only the latest
   updates that query. Each caller gets independent copies of plain data, including nested
   records, parameters and metadata. Treat custom classes without `clone()` as read-only.
