@@ -77,7 +77,9 @@ const { isSuccess, isError, error, errors, data, item, metadata, query, aborted 
   the query. Since 2.2.0 stopping also cancels a read still within its debounce delay, but
   not a request in flight.
 - Calling `execute()` starts a manual read, which may use the cache, join a pending request
-  or fetch again.
+  or fetch again. Since 2.3.0 it never joins a request sent before the last `submit()` or
+  `remove()` of the store ended: `await submit(...)` then `await execute(true)` returns the new row.
+  For a write made elsewhere, set both `persistence: 0` and `repositoryOptions: { key: false }`.
 - Since 2.2.0, if separate requests for the same params overlap, only the latest
   updates that query. Each caller gets independent copies of plain data, including nested
   records, parameters and metadata. Treat custom classes without `clone()` as read-only.

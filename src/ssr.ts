@@ -97,9 +97,10 @@ function requestScope(pinia: Pinia) {
  * The key of a request, to spread after the options of the caller. A repository
  * joins requests in flight by key, and a server shares it between the Pinia of
  * every visitor: a key, also one set by the caller, stays within its Pinia.
+ * `readScope` changes when a read must not join the requests in flight.
  */
-export function scopeKey(pinia: Pinia, hashKey: string, key?: string | number | boolean) {
-    const scope = requestScope(pinia)
+export function scopeKey(pinia: Pinia, readScope: string, hashKey: string, key?: string | number | boolean) {
+    const scope = requestScope(pinia) + readScope
     if (!scope || key === false) {
         return {}
     }
