@@ -462,6 +462,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             }
         }
 
+        // Another mounted query can show the params of a request while it waits on
+        // an older one, or on none.
+        const _isShownByOthers = ({ hashKey, request }: RequestLease, queryName: string) => {
+            const hash = _currentHash(hashKey)
+            return !!hash?.promise && readRequests.get(hash.promise) === request
+                && [...hash.storeQueries].some(name => name !== queryName && storeQueries.value.get(name)?.enabled)
+        }
+
         const _createOwner = (name?: string, keepAlive?: boolean) => {
             const owner: QueryOwner = { name: name ?? getRandomValues().toString() }
             const cleanup = () => {
@@ -784,6 +792,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             const hash = _prepareHash(loading, requestFailure(error))
                             const result = { status: hash.status, error: hash.error, ...fallback }
                             const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash.timestamp, true)
+                            _renewReadScope()
                             _linkQuery(_prepareLink(owner, hashKey), hash)
                             finishDraft?.()
                             return snapshot
@@ -853,12 +862,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const releaseLeases = (nextHash?: string) => {
                 leases.forEach((lease) => {
                     if (lease.hashKey !== nextHash) {
-                        // another query can show the params left behind while it
-                        // waits on an older request, or on none
-                        const left = nextHash ? _currentHash(lease.hashKey) : undefined
-                        const isShown = !!left?.promise && readRequests.get(left.promise) === lease.request
-                            && [...left.storeQueries].some(name => name !== owner.name && storeQueries.value.get(name)?.enabled)
-                        lease.release(!isShown)
+                        lease.release(!nextHash || !_isShownByOthers(lease, owner.name))
                         leases.delete(lease)
                     }
                 })

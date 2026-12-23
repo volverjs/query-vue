@@ -1598,4 +1598,16 @@ describe('read advanced', () => {
         expect(other.data.value).toEqual([{ id: '1' }])
         expect(lists).toHaveLength(2)
     })
+
+    it('does not join a request sent before a write whose adapter throws', async () => {
+        const { repository, respond } = manualRepository<Entity>()
+        repository.remove = () => {
+            throw new Error('Failed after sending')
+        }
+        const { read, remove } = defineStoreRepository<Entity>(repository, 'read-after-thrown-write')()
+        const list = read({}, { keepAlive: true })
+        expect((await remove({ id: '2' })).isError).toBe(true)
+        void list.execute(true)
+        expect(respond).toHaveLength(2)
+    })
 })
