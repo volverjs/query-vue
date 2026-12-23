@@ -34,6 +34,7 @@ import {
     watch,
 } from 'vue'
 import { StoreRepositoryAction, StoreRepositoryStatus } from './constants'
+import { copyData } from './copy'
 import { createPublication } from './publication'
 import { createDraftSync, isModelEcho, observeDraft } from './settlement'
 import { createHashes, isHydrating, restoreReads, scopeKey } from './ssr'
@@ -1165,7 +1166,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         writePayload({ ...draft })
                         return
                     }
-                    writePayload(clone(Array.isArray(draft ?? data) ? rows : rows[0]))
+                    // The key can be in a private field, which cannot be copied.
+                    const form = copyData(rows, undefined, true).map((row, i) => hasKey(row) ? row : clone(rows[i]))
+                    writePayload(Array.isArray(draft ?? data) ? form : form[0])
                 }
                 // A getter's name is a request parameter, not a writable path.
                 const field = typeof keyProperty === 'function' || typeof keyProperty === 'object' ? undefined : keyProperty
@@ -1298,12 +1301,13 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const target = shallowRef(params.value)
             // Keep at most the last two unacknowledged values. A parent can copy
             // an emission or apply the preceding one after its successor.
-            const echoes: (SubmitPayload | undefined)[] = []
+            const echoes: { value: SubmitPayload | undefined, copies: WeakMap<object, unknown> }[] = []
             const local = computed({
                 get: () => model.value,
                 set: (value) => {
                     model.value = value
-                    echoes.push(clone(value))
+                    const copies = new WeakMap<object, unknown>()
+                    echoes.push({ value: copyData(value, copies), copies })
                     if (echoes.length > 2) {
                         echoes.shift()
                     }
@@ -1317,7 +1321,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 target.value = value
             }), { flush: 'sync' })
             const accept = (value: SubmitPayload | undefined, previous: SubmitPayload | undefined) => {
-                const echo = value === previous ? -1 : echoes.findIndex(item => isModelEcho(item, value))
+                const echo = value === previous ? -1 : echoes.findIndex(item => isModelEcho(item.value, value, item.copies))
                 if (echo !== -1) {
                     echoes.splice(echo, 1)
                     if (isModelEcho(model.value, value)) {
