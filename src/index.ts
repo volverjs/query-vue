@@ -1154,6 +1154,16 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const writePayload = (value: unknown) => ignoreUpdates(() => {
                 (payload as Ref<unknown>).value = value
             })
+            const formRows = (rows: TResponse[]) => {
+                const form = copyData(rows, undefined, true)
+                for (const [i, row] of form.entries()) {
+                    // The key can be in a private field, which cannot be copied.
+                    if (!hasKey(row)) {
+                        form[i] = clone(rows[i])
+                    }
+                }
+                return form
+            }
             const track = (draft: SubmitPayload | undefined, data: SubmitPayload) => {
                 if (!isRef(payload) || options.disablePayloadSync) {
                     return undefined
@@ -1166,8 +1176,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                         writePayload({ ...draft })
                         return
                     }
-                    // The key can be in a private field, which cannot be copied.
-                    const form = copyData(rows, undefined, true).map((row, i) => hasKey(row) ? row : clone(rows[i]))
+                    const form = formRows(rows)
                     writePayload(Array.isArray(draft ?? data) ? form : form[0])
                 }
                 // A getter's name is a request parameter, not a writable path.

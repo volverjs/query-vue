@@ -66,7 +66,7 @@ function copyFields(value: object, copy: object, seen: WeakMap<object, unknown>,
 // be bound to the instance. Vue does not track frozen, raw and native objects: they
 // are values, not records to edit.
 function canRebuild(value: object) {
-    const fields = Object.values(Object.getOwnPropertyDescriptors(value))
+    const fields = Reflect.ownKeys(value).map(key => Object.getOwnPropertyDescriptor(value, key)!)
     return isReactive(reactive(value)) && fields.length > 0
         && fields.every(field => field.enumerable && 'value' in field && typeof field.value !== 'function')
 }

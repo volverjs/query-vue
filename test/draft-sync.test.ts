@@ -406,6 +406,18 @@ describe('draft ownership', () => {
             expect(store.getItemByKey('17').value.label).toBe('17 Rome')
         })
 
+        it('keeps the references to the array that contains them', async () => {
+            const rows: object[] = [new User('17')]
+            Object.assign(rows[0], { siblings: rows })
+            const { repository, respond } = manualRepository<any>()
+            const store = defineStoreRepository<any>(repository, 'class-siblings', { cleanUpEvery: false })()
+            const draft = ref<any>([{ id: '' }])
+            const first = store.submit(draft)
+            respond[0]({ ok: true, data: rows })
+            await first
+            expect(toRaw(draft.value[0].siblings)).toBe(toRaw(draft.value))
+        })
+
         it('keeps the copy made by their clone()', async () => {
             const { store, draft } = await save('class-clone', new Cloneable('17'))
             draft.value.tags[0] = 'local'
@@ -454,6 +466,7 @@ describe('draft ownership', () => {
             ['a private key', () => new PrivateKey()],
             ['a function bound to it', () => new Bound('17')],
             ['no way to change', () => Object.freeze(new User('17'))],
+            ['a hidden symbol', () => Object.defineProperty(new User('17'), Symbol('state'), { value: 1 })],
         ])('keeps the instance itself with %s', async (name, row) => {
             const { draft, item } = await save(`class-${name}`, row())
             expect(toRaw(draft.value)).toBe(toRaw(item))
