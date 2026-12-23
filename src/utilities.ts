@@ -117,7 +117,7 @@ export type RequestLease = {
     readonly hashKey: string
     readonly request: PendingRequest
     released: boolean
-    release: () => void
+    release: (abort?: boolean) => void
 }
 
 /**
@@ -143,7 +143,8 @@ export class PendingRequest {
 
     /**
      * Adds a query waiting on the request. The returned lease is released at
-     * most once, when that query no longer waits on it.
+     * most once, when that query no longer waits on it. `release(false)` lets
+     * the request run even if it was the last lease.
      */
     lease(hashKey: string): RequestLease {
         this.#leases++
@@ -151,13 +152,13 @@ export class PendingRequest {
             hashKey,
             request: this,
             released: false,
-            release: () => {
+            release: (abort = true) => {
                 if (lease.released) {
                     return
                 }
                 lease.released = true
                 this.#leases--
-                if (this.#leases === 0 && !this.#aborted && this.#abort) {
+                if (abort && this.#leases === 0 && !this.#aborted && this.#abort) {
                     this.#aborted = true
                     this.#abort()
                 }

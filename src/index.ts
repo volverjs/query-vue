@@ -359,10 +359,16 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
         type Settlement = ReturnType<typeof _prepareResult>
         type ReadPromise = ReturnType<typeof repository.read>['responsePromise']
         type ReadListener = (snapshot: QuerySnapshot | undefined) => void
-        type ReadCompletion = { listeners: Set<ReadListener>, done: Promise<void>, cancelled: QuerySnapshot }
+        type ReadCompletion = { listeners: Set<ReadListener>, done: Promise<void>, cancelled: QuerySnapshot, readScope: string }
         // A repository can reuse a displaced promise. Only the exact loading
         // entry owns the cache write; the promise still owns the shared abort.
         const readCompletions = new WeakMap<StoreRepositoryHash, ReadCompletion>()
+        // Part of the request key: with a new one, the next reads join none of the
+        // requests in flight, neither here nor in the repository.
+        let readScope = ''
+        const _renewReadScope = () => {
+            readScope = `${getRandomValues()}:`
+        }
         const _publishRead = (
             hashKey: string,
             owner: StoreRepositoryHash,
@@ -411,6 +417,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const fallback = _cachedRows(loading)
             return {
                 listeners,
+                readScope,
                 done: _completeRead(hashKey, loading, promise, listeners, fallback),
                 cancelled: {
                     ...fallback,
@@ -453,6 +460,14 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             if (link && current === link) {
                 storeQueries.value.set(name, { ...link, enabled: false })
             }
+        }
+
+        // Another mounted query can show the params of a request while it waits on
+        // an older one, or on none.
+        const _isShownByOthers = ({ hashKey, request }: RequestLease, queryName: string) => {
+            const hash = _currentHash(hashKey)
+            return !!hash?.promise && readRequests.get(hash.promise) === request
+                && [...hash.storeQueries].some(name => name !== queryName && storeQueries.value.get(name)?.enabled)
         }
 
         const _createOwner = (name?: string, keepAlive?: boolean) => {
@@ -719,6 +734,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             const enabled = !!current?.enabled && current.storeHashes.has(hashKey)
             const snapshot = _mutationSnapshot(name, hashKey, loading.params, result, hash?.timestamp ?? Date.now(), enabled)
             const removed = loading.action === StoreRepositoryAction.remove && result.status === StoreRepositoryStatus.success
+            // The reads in flight can miss this write, even a failed one that reached
+            // the server.
+            _renewReadScope()
             publication.mutation(hashKey, loading, hash, rows, removed)
             return snapshot
         }
@@ -774,6 +792,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                             const hash = _prepareHash(loading, requestFailure(error))
                             const result = { status: hash.status, error: hash.error, ...fallback }
                             const snapshot = _mutationSnapshot(owner.name, hashKey, params, result, hash.timestamp, true)
+                            _renewReadScope()
                             _linkQuery(_prepareLink(owner, hashKey), hash)
                             finishDraft?.()
                             return snapshot
@@ -840,10 +859,10 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
             // the requests this query waits on, sent by it or joined: one
             // without `group`, which keeps every hash it reads
             const leases = new Set<RequestLease>()
-            const releaseLeases = (keep?: (lease: RequestLease) => boolean) => {
+            const releaseLeases = (nextHash?: string) => {
                 leases.forEach((lease) => {
-                    if (!keep?.(lease)) {
-                        lease.release()
+                    if (lease.hashKey !== nextHash) {
+                        lease.release(!nextHash || !_isShownByOthers(lease, owner.name))
                         leases.delete(lease)
                     }
                 })
@@ -927,9 +946,9 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     options,
                 )
                 // release the requests of the old params: each one is aborted
-                // unless another query waits on it
+                // unless another query waits on it or shows it
                 if (!options?.group) {
-                    releaseLeases(lease => lease.hashKey === hashKey)
+                    releaseLeases(hashKey)
                 }
                 // a request aborted but not settled yet cannot be joined, and
                 // the repository may still hand it back for the same key
@@ -942,7 +961,7 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                 if (
                     storeHash
                     && !replacesAborted
-                    && ((storeHash.status === StoreRepositoryStatus.loading && pending)
+                    && ((storeHash.status === StoreRepositoryStatus.loading && pending?.readScope === readScope)
                         || (storeHash.status === StoreRepositoryStatus.success
                             && !forceExecute))
                 ) {
@@ -973,14 +992,15 @@ export function defineStoreRepository<TRequest, TResponse = TRequest>(repository
                     status: StoreRepositoryStatus.loading,
                 })
                 publication.begin(loading)
+                if (replacesAborted) {
+                    _renewReadScope()
+                }
                 let request: ReturnType<typeof repository.read>
                 try {
                     request = repository.read(newParams, {
                         key: hashKey,
                         ...repositoryReadOptions,
-                        ...scopeKey(pinia, hashKey, repositoryReadOptions?.key),
-                        // without a key, a new request instead of the aborted one
-                        ...(replacesAborted ? { key: false } : {}),
+                        ...scopeKey(pinia, readScope, hashKey, repositoryReadOptions?.key),
                     })
                 }
                 catch (error) {
