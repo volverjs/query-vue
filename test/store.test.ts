@@ -1,9 +1,10 @@
 import { Hash } from '@volverjs/data/hash'
 import { flushPromises } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { defineStoreRepository } from '../src/index'
 import { createTestRepository } from './repository'
-import { fetchMock, setupStoreTest } from './utils'
+import { fetchMock, manualRepository, setupStoreTest } from './utils'
 
 type Entity = { id: string }
 const repositoryHttp = createTestRepository<Entity>()
@@ -52,6 +53,166 @@ describe('store', () => {
         expect(getQueryByName('my-query').value?.data).toEqual([])
         // and the item is evicted because no living hash references it anymore
         expect(getItemByKey('12345').value).toBeUndefined()
+    })
+
+    it.each(['read', 'submit'])('keeps normalized rows when an item watcher sweeps during %s', async (action) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `sweep-rows-${action}`)()
+        const stop = watch(store.getItemByKey('second'), (item) => {
+            if (item) {
+                store.cleanUp()
+            }
+        }, { flush: 'sync' })
+        const rows = [{ id: 'first' }, { id: 'second' }, { id: 'third' }]
+        const result = action === 'read'
+            ? store.read({}, { keepAlive: true })
+            : store.submit(rows, {}, { keepAlive: true })
+        respond[0]({ ok: true, data: rows })
+        const snapshot = await result
+        stop()
+        expect(snapshot.data).toEqual(rows)
+        expect(result.data.value).toEqual(rows)
+        expect(store.getItemByKey('second').value?.id).toBe('second')
+    })
+
+    it.each([
+        { action: 'read', immediate: true },
+        { action: 'submit', immediate: true },
+        { action: 'read', immediate: false },
+        { action: 'submit', immediate: false },
+    ])('stops focus and visibility events on first execution cleanup: %o', async ({ action, immediate }) => {
+        const { repository, respond } = manualRepository<Entity>()
+        const store = defineStoreRepository<Entity>(repository, `dispose-events-${action}-${immediate}`)()
+        const scope = effectScope()
+        let dispose = () => scope.stop()
+        const stop = watch(() => store.hashes.size, () => {
+            stop()
+            dispose()
+        }, { flush: 'sync' })
+        const options = { name: 'q', immediate, autoExecuteOnWindowFocus: true, autoExecuteOnDocumentVisibility: true }
+        const first = scope.run(() => action === 'read'
+            ? store.read({}, options)
+            : store.submit({ id: '1' }, {}, options))!
+        dispose = first.cleanup
+        const execution = immediate ? first : first.execute()
+        respond[0]({ ok: true, data: [{ id: '1' }] })
+        await execution
+        store.cleanUp()
+        const visibility = vi.spyOn(document, 'visibilityState', 'get')
+        try {
+            window.dispatchEvent(new Event('blur'))
+            visibility.mockReturnValue('hidden')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await nextTick()
+            window.dispatchEvent(new Event('focus'))
+            visibility.mockReturnValue('visible')
+            document.dispatchEvent(new Event('visibilitychange'))
+            await nextTick()
+            expect(respond).toHaveLength(1)
+            expect(store.queries.has('q')).toBe(false)
+        }
+        finally {
+            visibility.mockRestore()
+            first.stop()
+            scope.stop()
+        }
+    })
+
+    it.each(['read', 'submit'])('drops a queued %s on stop, cleanup or scope disposal without blocking manual reuse', async (action) => {
+        vi.useFakeTimers()
+        try {
+            for (const mode of ['stop', 'cleanup', 'scope', 'retained']) {
+                const { repository, respond } = manualRepository<Entity>()
+                const store = defineStoreRepository<Entity>(repository, `queued-${action}-${mode}`, { cleanUpEvery: false })()
+                const scope = effectScope()
+                const input = ref({ id: '1' })
+                const options = { immediate: false, autoExecute: true, autoExecuteDebounce: 50, keepAlive: mode === 'retained' }
+                const handle = scope.run(() => action === 'read'
+                    ? store.read(input, options)
+                    : store.submit(input, {}, options))!
+                input.value.id = '2'
+                await nextTick()
+                expect(vi.getTimerCount()).toBeGreaterThan(0)
+                if (mode === 'scope' || mode === 'retained') {
+                    scope.stop()
+                }
+                else if (mode === 'cleanup') {
+                    handle.cleanup()
+                }
+                else {
+                    handle.stop()
+                }
+                await vi.advanceTimersByTimeAsync(60)
+                expect(respond, mode).toHaveLength(0)
+                const manual = handle.execute()
+                expect(respond).toHaveLength(1)
+                respond[0]({ ok: true, data: [{ id: '2' }] })
+                expect((await manual).isSuccess).toBe(true)
+                handle.cleanup()
+                scope.stop()
+                store.$dispose()
+            }
+        }
+        finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['read', 'submit'])('releasing an awaited %s suppresses its queued run but not a manual retry', async (action) => {
+        vi.useFakeTimers()
+        try {
+            const { repository, respond } = manualRepository<Entity>()
+            const store = defineStoreRepository<Entity>(repository, `release-queued-${action}`, { cleanUpEvery: false })()
+            const input = ref({ id: '1' })
+            const options = { name: 'q', autoExecute: true, autoExecuteDebounce: 50, disablePayloadSync: true }
+            const handle = action === 'read' ? store.read(input, options) : store.submit(input, {}, options)
+            input.value = { id: '2' }
+            await nextTick()
+            respond[0]({ ok: true, data: [{ id: '1' }] })
+            await handle
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(1)
+            expect(store.queries.get('q')?.enabled).toBe(false)
+            const retry = handle.execute()
+            respond[1]({ ok: true, data: [{ id: '2' }] })
+            await retry
+            expect(store.queries.get('q')?.enabled).toBe(true)
+            handle.cleanup()
+            store.cleanUp()
+            expect(store.queries.has('q')).toBe(false)
+        }
+        finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it.each(['read', 'submit'])('stops only the queued executeWhen callback of the selected %s', async (action) => {
+        vi.useFakeTimers()
+        const scope = effectScope()
+        try {
+            const { repository, respond } = manualRepository<Entity>()
+            const store = defineStoreRepository<Entity>(repository, `gate-${action}`, { cleanUpEvery: false })()
+            const gate = ref(false)
+            const options = { executeWhen: gate, autoExecuteDebounce: 50 }
+            const start = (id: string) => action === 'read' ? store.read({ id }, options) : store.submit({ id }, {}, options)
+            const [first, second] = scope.run(() => [start('1'), start('2')])!
+            gate.value = true
+            await nextTick()
+            first.stop()
+            await vi.advanceTimersByTimeAsync(60)
+            expect(respond).toHaveLength(1)
+            expect(first.isLoading.value).toBe(false)
+            expect(second.isLoading.value).toBe(true)
+            second.stop()
+            respond[0]({ ok: true, data: [{ id: '2' }] })
+            await nextTick()
+            await nextTick()
+            expect(second.isSuccess.value).toBe(true)
+        }
+        finally {
+            scope.stop()
+            vi.useRealTimers()
+        }
     })
 
     it('cleanUp removes disabled queries, their hashes and orphan items', async () => {

@@ -5,6 +5,48 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-22
+
+This release adds server-side rendering and changes how overlapping reads, writes and form edits settle. The peer dependencies are the same as in 2.1.3. Check the points under Changed when upgrading.
+
+### Added
+
+- Server-side rendering: `dehydrateState(pinia.state.value)` returns the successful reads of every store in a form ready to be serialized. The data follows the rules of `JSON.stringify()`: the [README](https://github.com/volverjs/query-vue#server-side-rendering) says how to keep dates, maps and `BigInt`. In the browser, assign the parsed state to `pinia.state.value` before any component or router guard creates a store, and the first `read()` with the same parameters has its data in the same tick, without a request, even from a page cached for longer than the persistence.
+
+### Changed
+
+- Awaited results belong to the execution you awaited. Their plain data is a copy: editing a result no longer edits the cache.
+- A draft edited during a save keeps your edits. After a create it receives only the new ID, not the fields computed by the server.
+- Stopping a `read()` or `submit()` watcher, for example when a component unmounts, now cancels an automatic request still within its debounce delay. Call `execute()` first if the last edit must be saved. Do not call it while a create is pending, because it sends a second one: edit the same draft in place and let the delay pass, and the autosave updates the new record when the create succeeds. This does not apply to `disablePayloadSync`, arrays, key getters and `action: 'create'`, where the draft does not become an update. Requests in flight, and a save already waiting for a pending create, are unaffected.
+- When you use `autoExecute` on a form, use one draft per destination (for example per team) and disable the save button while `isLoading`. The [submit guide](https://github.com/volverjs/query-vue/blob/main/skills/volverjs-query-vue/references/submit.md#autosave-and-overlapping-saves) lists the limits.
+- During a server render, `ReadProvider` waits for its read and renders the data instead of the loading state. If you already keep such a page in an HTML cache shared by its visitors, check that the data is the same for all of them before you upgrade.
+
+### Fixed
+
+- Stores of different Pinia instances no longer join each other's requests through a shared repository. On a server, two visitors reading the same parameters at the same time could receive the same response, even with different `headers` in `repositoryOptions`. A `key` set in `repositoryOptions` stays within its Pinia too. The `key` a custom repository receives now has a prefix for each Pinia, except the first one of a browser.
+- `require('@volverjs/query-vue')` works on Node.js versions that can `require()` an ES module: 20.19, or 22.12 and later. It failed because it loaded the UMD build, which needs an entry that `@volverjs/data` does not export. The UMD file for script tags stays at `dist/index.umd.js`.
+- `submit()` with `autoExecute` no longer sends a request when a component changes the draft or the params during a server render.
+- `submit()` routes an update using the explicit request key, then the payload key, then the store default. A recovered ID also takes precedence over a default.
+- A slow or interrupted read no longer brings back stale or deleted rows, even after cleanup: it never replaces a save or a deletion confirmed after it started. Directory reads, discarded pages and pending deletions no longer retain unrelated rows for ordering.
+- Each awaited result has independent plain data, parameters and metadata. Native URL parameters remain usable. A copy failure no longer blocks shared readers or changes a confirmed save into a failure.
+- Cache hits during a page write return a consistent snapshot. Reusing a query name after a reset no longer mixes pages from different groups.
+- An autosave stays with the edited draft and its params when `ignoreUpdates()` shows another record. It waits for a pending create of the same draft instead of sending a second POST, and does not repeat an unconfirmed create. Saving another draft shown by the same payload ref no longer cancels its request, and a draft with the same ID but other params no longer receives its response. With a plain payload, saving another record still cancels the previous request. Arrays, custom key getters and `disablePayloadSync` cannot receive the new ID, so an edit made during their create can still create twice.
+- Writable fields on sealed clones are copied without changing their descriptors.
+- `SubmitProvider` observes parent edits before the parent adopts an emitted model. Disposing the scope that created `submit()` stops form write-back, including for manual executions.
+- Primitive drafts with custom keys and drafts with unreadable optional fields no longer fail during tracking. An unreadable rejection reason no longer leaves shared readers loading.
+- A synchronous cache edit no longer changes the server response returned to a read's callers, including readers joining during publication.
+- A pending DELETE keeps its original selection when a reactive array changes or the repository edits its parameters. A successful save no longer inherits metadata from a previous write.
+- A save response no longer replaces an edited, cleared or switched draft. For an edited create, `SubmitProvider` emits the recovered ID via `update:modelValue` without overwriting unsent fields or treating custom getters as writable keys.
+- `SubmitProvider` no longer resubmits the same `v-model` update when its parent accepts a save response with `autoExecute` enabled.
+- If a repository throws or rejects with a non-`Error` value, `read()`, `submit()` and `remove()` now expose an `Error` with the original value in `cause`. Existing errors retain their identity.
+- When two `read()` requests for the same parameters overlap, a late result or error from the older request no longer clears the newer request's loading state or replaces its cached data. If a repository reuses a pending promise, each refresh keeps its own fallback rows and metadata on failure.
+- Large result sets no longer exceed the JavaScript argument limit when assembling the rows returned by `read()`.
+- A refresh started by a synchronous Vue watcher when a read succeeds or fails now updates the cache and finishes loading for all callers.
+- Awaiting `submit()` or `remove()` now returns that request's outcome even if another action reuses the query name. Late responses no longer overwrite a newer result for the same action and parameters.
+- Cache cleanup preserves all pages of a group when a replacement is disposed before it takes over. A synchronous cleanup during payload synchronization no longer drops the submitted row.
+- An aborted read reports its original parameters and cached data instead of a later query's result. An interrupted refresh no longer mixes versions of previously cached rows.
+- A failed retry no longer hides a confirmed update or deletion from other queries. For overlapping creates on the same draft, a confirmed ID can be recovered without overwriting later edits.
+
 ## [2.1.3] - 2026-12-18
 
 ### Changed
@@ -215,6 +257,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read` and `submit` actions;
 - `getQueryByName` and `getItemByKey` getters.
 
+[2.2.0]: https://github.com/volverjs/query-vue/compare/v2.1.3...v2.2.0
 [2.1.3]: https://github.com/volverjs/query-vue/compare/v2.1.2...v2.1.3
 [2.0.6]: https://github.com/volverjs/query-vue/compare/v2.0.5...v2.0.6
 [2.0.5]: https://github.com/volverjs/query-vue/compare/v2.0.4...v2.0.5

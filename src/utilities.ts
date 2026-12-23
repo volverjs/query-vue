@@ -1,4 +1,4 @@
-import type { IgnoredUpdater } from '@vueuse/core'
+import type { EventFilter, IgnoredUpdater } from '@vueuse/core'
 import type { Ref, WatchStopHandle } from 'vue'
 import type {
     ParamMap,
@@ -7,34 +7,34 @@ import type {
 } from './types'
 import {
     debounceFilter,
-
+    tryOnScopeDispose,
     useDocumentVisibility,
     useWindowFocus,
     watchIgnorable,
 } from '@vueuse/core'
 import {
     computed,
+    hasInjectionContext,
+    inject,
     isRef,
     ref,
+    ssrContextKey,
+    toRaw,
     unref,
     watch,
     watchEffect,
-
 } from 'vue'
 import { StoreRepositoryStatus } from './constants'
+import { copyData } from './copy'
+import { observeDraft } from './settlement'
+
+/** Whether a component is being rendered to HTML, by Vue's own account. */
+export function isServerRender(): boolean {
+    return hasInjectionContext() && !!inject(ssrContextKey, null)
+}
 
 export function clone<T>(value: T): T {
-    if (value === undefined || value === null) {
-        return value
-    }
-    if (
-        typeof value === 'object'
-        && 'clone' in value
-        && typeof value.clone === 'function'
-    ) {
-        return value.clone() as T
-    }
-    return JSON.parse(JSON.stringify(value)) as T
+    return copyData(value)
 }
 
 export function initStatus() {
@@ -167,6 +167,21 @@ export class PendingRequest {
     }
 }
 
+function createAutoExecuteFilter(delay: number | Ref<number>) {
+    const debounce = debounceFilter(delay)
+    let stopped = false
+    const cancel = () => {
+        stopped = true
+        // VueUse 14.3 has no cancel method, so the callback must also check stopped.
+        if ('cancel' in debounce && typeof debounce.cancel === 'function') {
+            debounce.cancel()
+        }
+    }
+    tryOnScopeDispose(cancel)
+    const eventFilter: EventFilter = (invoke, options) => debounce(() => stopped ? undefined : invoke(), options)
+    return { eventFilter, cancel }
+}
+
 export function initAutoExecuteReadHandlers<TResult>(
     params: Ref<ParamMap> | ParamMap,
     execute: (
@@ -193,6 +208,7 @@ export function initAutoExecuteReadHandlers<TResult>(
     const normalizedExecuteWhen = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(params) as ParamMap))
+    const { eventFilter, cancel } = createAutoExecuteFilter(autoExecuteDebounce)
     // the handlers below do not await: `execute()` never rejects, a failure
     // lands in the query state
     // execute on params  change
@@ -205,10 +221,7 @@ export function initAutoExecuteReadHandlers<TResult>(
                         void execute(newParams)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
@@ -222,19 +235,11 @@ export function initAutoExecuteReadHandlers<TResult>(
                         void execute(unref(params) as ParamMap)
                     }
                 },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
+                { eventFilter, deep: true },
             )
         ignoreUpdates = watchIgnoreUpdates
         stopHandler = watchStopHandler
     }
-
-    // the call's own execution: awaiting the action settles on it
-    const execution = immediate && normalizedExecuteWhen.value
-        ? execute(unref(params) as ParamMap)
-        : undefined
 
     // execute on window focus
     if (autoExecuteOnWindowFocus) {
@@ -255,10 +260,15 @@ export function initAutoExecuteReadHandlers<TResult>(
         })
     }
     const stop = () => {
+        cancel()
         stopHandler?.()
         executeOnFocusStopHandler?.()
         documentVisibilityStopHandler?.()
     }
+    // The first execution can synchronously dispose the scope that owns these watchers.
+    const execution = immediate && normalizedExecuteWhen.value
+        ? execute(unref(params) as ParamMap)
+        : undefined
     return { stop, ignoreUpdates, execution }
 }
 
@@ -269,7 +279,8 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         item?: TRequest | TRequest[],
         params?: ParamMap,
     ) => Promise<TResult>,
-    options: StoreRepositorySubmitOptions<TRequest> = {},
+    options: StoreRepositorySubmitOptions<TRequest>,
+    prepare: () => () => void,
 ) {
     const {
         immediate = true,
@@ -279,84 +290,74 @@ export function initAutoExecuteSubmitHandlers<TRequest, TResult>(
         autoExecuteOnWindowFocus = false,
         autoExecuteOnDocumentVisibility = false,
     } = options
-    let ignoreUpdates: IgnoredUpdater | undefined
-    let stopHandler: WatchStopHandle | undefined
-    let executeOnFocusStopHandler: WatchStopHandle | undefined
-    let documentVisibilityStopHandler: WatchStopHandle | undefined
-    const normalizedPayload = isRef(payload) ? payload : computed(() => payload)
-    const normalizedParams = isRef(params)
-        ? (params as Ref<ParamMap>)
-        : computed(() => params)
-    const normalizedExecuteWhen = isRef(executeWhen)
+    const eligible = isRef(executeWhen)
         ? executeWhen
         : computed(() => executeWhen(unref(payload), unref(params) as ParamMap))
-    // the handlers below do not await: `execute()` never rejects, a failure
-    // lands in the query state
-    // auto-submit on item or params change
-    if (autoExecute) {
-        const { stop: watchStopHandler, ignoreUpdates: watchIgnoreUpdates }
-            = watchIgnorable(
-                [normalizedPayload, normalizedParams, normalizedExecuteWhen],
-                ([newPayload, newParams, newWhen], _) => {
-                    if (newWhen) {
-                        void resubmit(newPayload, newParams)
-                    }
-                },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
-            )
-        ignoreUpdates = watchIgnoreUpdates
-        stopHandler = watchStopHandler
+    // Vue runs sync watchers during a server render too, but a page must not write.
+    let ignoring = isServerRender()
+    const ignoreUpdates: IgnoredUpdater = (update) => {
+        const previous = ignoring
+        ignoring = true
+        try {
+            update()
+        }
+        finally {
+            ignoring = previous
+        }
     }
-    else {
-        const { stop: watchStopHandler, ignoreUpdates: watchIgnoreUpdates }
-            = watchIgnorable(
-                normalizedExecuteWhen,
-                (newWhen, oldWhen) => {
-                    if (newWhen && !oldWhen) {
-                        void resubmit(unref(payload), unref(params) as ParamMap)
-                    }
-                },
-                {
-                    eventFilter: debounceFilter(autoExecuteDebounce),
-                    deep: true,
-                },
-            )
-        ignoreUpdates = watchIgnoreUpdates
-        stopHandler = watchStopHandler
+    let queued: { draft: unknown } | undefined
+    const cancel = (draft: unknown) => {
+        if (toRaw(queued?.draft) === toRaw(draft)) {
+            queued = undefined
+        }
     }
-
-    // the call's own execution: awaiting the action settles on it
-    const execution = immediate && normalizedExecuteWhen.value
-        ? resubmit(unref(payload), unref(params) as ParamMap)
-        : undefined
-
-    // execute on window focus
+    const queue = (delay: number) => {
+        if (ignoring) {
+            return
+        }
+        // As in any debounce the last change wins, even if it closes the gate.
+        queued = undefined
+        if (!eligible.value) {
+            return
+        }
+        const ticket = { draft: unref(payload) }
+        const save = prepare()
+        queued = ticket
+        const run = () => {
+            if (queued === ticket) {
+                queued = undefined
+                save()
+            }
+        }
+        if (delay > 0) {
+            setTimeout(run, delay)
+        }
+        else {
+            queueMicrotask(run)
+        }
+    }
+    const source = autoExecute ? () => [unref(payload), unref(params), eligible.value] : eligible
+    const observe = (deep: boolean) => watch(source, () => queue(unref(autoExecuteDebounce)), { deep, flush: 'sync' })
+    const deep = autoExecute && observeDraft(() => observe(true))
+    const stops = [deep || observe(false)]
     if (autoExecuteOnWindowFocus) {
-        const focused = useWindowFocus()
-        executeOnFocusStopHandler = watch(focused, (isFocused) => {
-            if (isFocused && normalizedExecuteWhen.value) {
-                void resubmit()
-            }
-        })
+        stops.push(watch(useWindowFocus(), focused => focused && queue(0)))
     }
-    // execute on document visibility
     if (autoExecuteOnDocumentVisibility) {
-        const visibility = useDocumentVisibility()
-        documentVisibilityStopHandler = watch(visibility, (visibilityState) => {
-            if (visibilityState === 'visible' && normalizedExecuteWhen.value) {
-                void resubmit()
-            }
-        })
+        stops.push(watch(useDocumentVisibility(), state => state === 'visible' && queue(0)))
     }
     const stop = () => {
-        stopHandler?.()
-        executeOnFocusStopHandler?.()
-        documentVisibilityStopHandler?.()
+        queued = undefined
+        stops.forEach(dispose => dispose())
     }
-    return { stop, ignoreUpdates, execution }
+    tryOnScopeDispose(() => {
+        queued = undefined
+    })
+    // A watcher of the initial submission can dispose this scope before resubmit returns.
+    const execution = immediate && eligible.value
+        ? resubmit(unref(payload), unref(params) as ParamMap)
+        : undefined
+    return { stop, ignoreUpdates, execution, cancel }
 }
 
 export function getRandomValues() {
