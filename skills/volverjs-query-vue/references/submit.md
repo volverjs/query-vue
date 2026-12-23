@@ -100,7 +100,11 @@ async function saveUser(username: string) {
 ## Payload sync (two-way)
 
 By default, `submit()` writes the successful response back to the payload ref. This is how
-`SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`.
+`SubmitProvider` updates `v-model`. Disable it with `disablePayloadSync: true`. When a
+row is a class instance (the `class` option of `RepositoryHttp`), the form receives a copy with
+the same class. An instance that is frozen or has functions or accessors of its own stays
+shared with the cache. A class with `#private` fields needs a `clone()` method and a form in a
+`shallowRef()`.
 
 Since 2.2.0 a response cannot replace a draft after a reactive edit or a change of record. The
 scope that created `submit()` owns write-back, even when another scope calls `execute()`. Once
@@ -176,8 +180,11 @@ use another `submit()` or `disablePayloadSync: true`.
 
 `SubmitProvider` keeps watching the parent record until the parent adopts the saved model.
 It recognizes the last two outstanding plain model updates, including equivalent copies,
-so echoing them does not trigger another save. Apply asynchronous updates in order: a
-late echo and an intentional replacement with identical data can be indistinguishable.
+so echoing them does not trigger another save. Pass a class instance back as it is: with
+`{ ...value }` every response is a different model, and `autoExecute` saves it again without end.
+If the parent edits an instance in place before passing it back, that edit alone does not start
+a save. Apply asynchronous updates in order: a late echo and an intentional replacement with
+identical data can be indistinguishable.
 
 ## Options
 

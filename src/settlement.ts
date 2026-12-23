@@ -127,10 +127,10 @@ function sameNativeValue(a: object, b: object) {
     if (a instanceof URL && b instanceof URL) {
         return a.href === b.href
     }
-    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime()
+    return a instanceof Date && b instanceof Date ? Object.is(a.getTime(), b.getTime()) : undefined
 }
 
-function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, object>): boolean {
+function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, object>, copies?: WeakMap<object, unknown>): boolean {
     const a = toRaw(previous)
     const b = toRaw(incoming)
     if (Object.is(a, b)) {
@@ -148,26 +148,28 @@ function sameValue(previous: unknown, incoming: unknown, seen: WeakMap<object, o
     }
     seen.set(a, b)
     if ((a instanceof Map && b instanceof Map) || (a instanceof Set && b instanceof Set)) {
-        return sameValue([...a], [...b], seen)
+        return sameValue([...a], [...b], seen, copies)
     }
     if (prototype !== Object.prototype && prototype !== null && !Array.isArray(a)) {
-        return sameNativeValue(a, b)
+        // Two instances can differ in a private field. Only the emitted object, passed
+        // back by the parent, stands for its copy.
+        return sameNativeValue(a, b) ?? copies?.get(b) === a
     }
     if (Array.isArray(a) && (!Array.isArray(b) || a.length !== b.length)) {
         return false
     }
     const keys = enumerableKeys(a)
     return keys.length === enumerableKeys(b).length && keys.every(key =>
-        Object.prototype.propertyIsEnumerable.call(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seen),
+        Object.prototype.propertyIsEnumerable.call(b, key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seen, copies),
     )
 }
 
 // A parent may copy an emitted v-model value before passing it back. If the
 // value cannot be inspected, treat it as a parent edit rather than an echo.
 // An unrecognized echo saves again and loops, so native values must compare too.
-export function isModelEcho(previous: unknown, incoming: unknown): boolean {
+export function isModelEcho(previous: unknown, incoming: unknown, copies?: WeakMap<object, unknown>): boolean {
     try {
-        return sameValue(previous, incoming, new WeakMap())
+        return sameValue(previous, incoming, new WeakMap(), copies)
     }
     catch {
         return false
